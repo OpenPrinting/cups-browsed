@@ -9290,6 +9290,17 @@ is_local_hostname(const char *host_name)
 }
 
 
+// Last path component of a resource string, or the whole string if it has
+// no '/'. Unlike a bare "strrchr(resource, '/') + 1", this never turns a
+// missing separator into a NULL+1 pointer.
+static const char *
+resource_basename(const char *resource)
+{
+  const char *slash = strrchr(resource, '/');
+  return (slash ? slash + 1 : resource);
+}
+
+
 static remote_printer_t *
 examine_discovered_printer_record(const char *host,
 				  const char *ip,
@@ -9435,7 +9446,7 @@ examine_discovered_printer_record(const char *host,
     is_cups_queue = 1;
   if (is_cups_queue)
     debug_printf("Found CUPS queue/class: %s on host %s.\n",
-		 strrchr(resource, '/') + 1, remote_host);
+		 resource_basename(resource), remote_host);
 #ifdef HAVE_AVAHI
   if (is_cups_queue)
   {
@@ -9464,7 +9475,7 @@ examine_discovered_printer_record(const char *host,
     {
       // The remote CUPS queue is raw, ignore it
       debug_printf("Remote DNS-SD-advertised CUPS queue %s on host %s is raw, ignored.\n",
-		   strrchr(resource, '/') + 1, remote_host);
+		   resource_basename(resource), remote_host);
       free (remote_host);
       if (make_model)
 	free (make_model);
