@@ -174,7 +174,7 @@ cmd_cups() {
 cmd_pdfio() {
 	libcupsfilters_src="$(prepare_libcupsfilters_source)"
 	# shellcheck disable=SC1091
-	. "$libcupsfilters_src/ci/dependency-versions.env"
+	. "$libcupsfilters_src/dependency-versions"
 	PDFIO_VER="$PDFIO_MIN_VERSION"
 	[ -n "$PDFIO_VER" ] || { echo "ci-setup: missing PDFIO_MIN_VERSION" >&2; exit 2; }
 	echo "ci-setup: building pdfio $PDFIO_VER"
