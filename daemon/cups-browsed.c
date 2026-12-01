@@ -476,6 +476,16 @@ static autoshutdown_inactivity_type_t autoshutdown_on = NO_QUEUES;
 static guint autoshutdown_exec_id = 0;
 static const char *default_printer = NULL;
 static unsigned int notify_lease_duration = 86400;
+
+// The lease of our D-Bus notification subscription is counted by cupsd in
+// wall-clock time, so we have to schedule the renewal in wall-clock time,
+// too. A plain GLib timeout of half the lease does not work for that: It
+// runs on the monotonic clock, which stands still while the system is
+// suspended and does not follow steps of the system clock. So we check
+// every SUBSCRIPTION_CHECK_INTERVAL seconds whether the renewal is due.
+#define SUBSCRIPTION_CHECK_INTERVAL 10
+static time_t subscription_renew_time = 0;
+static time_t subscription_last_check = 0;
 #ifdef FREQUENT_NETIF_UPDATE
 static int FrequentNetifUpdate = 1;
 #else
@@ -4207,6 +4217,33 @@ autoshutdown_execute (gpointer data)
 }
 
 
+// Schedule the next renewal of our D-Bus notification subscription, in
+// wall-clock time, at half of the lease duration which cupsd has actually
+// granted. This can be shorter than what we have asked for
+// ("MaxLeaseDuration" in cupsd.conf).
+
+static void
+schedule_subscription_renewal (ipp_t *resp)
+{
+  ipp_attribute_t *attr;
+  int lease = (int)notify_lease_duration;
+  int granted;
+
+  if (resp &&
+      (attr = ippFindAttribute (resp, "notify-lease-duration",
+				IPP_TAG_INTEGER)) != NULL &&
+      (granted = ippGetInteger (attr, 0)) > 0 && granted < lease)
+  {
+    debug_printf ("CUPS granted a notification lease of %d sec instead of the requested %d sec.\n",
+		  granted, lease);
+    lease = granted;
+  }
+
+  subscription_last_check = time (NULL);
+  subscription_renew_time = subscription_last_check + lease / 2;
+}
+
+
 static int
 create_subscription ()
 {
@@ -4244,7 +4281,10 @@ create_subscription ()
 
   attr = ippFindAttribute (resp, "notify-subscription-id", IPP_TAG_INTEGER);
   if (attr)
+  {
     id = ippGetInteger (attr, 0);
+    schedule_subscription_renewal (resp);
+  }
   else
     debug_printf ("ipp-create-printer-subscription response doesn't contain "
 		  "subscription id.\n");
@@ -4287,6 +4327,7 @@ renew_subscription (int id)
     return (FALSE);
   }
 
+  schedule_subscription_renewal (resp);
   ippDelete (resp);
   return (TRUE);
 }
@@ -4296,9 +4337,24 @@ static gboolean
 renew_subscription_timeout (gpointer userdata)
 {
   int *subscription_id = userdata;
+  time_t now = time (NULL);
+
+  // Called every SUBSCRIPTION_CHECK_INTERVAL seconds. Only act if we have
+  // no subscription, if the renewal is due in wall-clock time, or if the
+  // system clock got set back, as then our schedule is not valid any more.
+  if (*subscription_id > 0 &&
+      now >= subscription_last_check && now < subscription_renew_time)
+  {
+    subscription_last_check = now;
+    return (TRUE);
+  }
+  subscription_last_check = now;
 
   debug_printf("renew_subscription_timeout() in THREAD %ld\n", pthread_self());
 
+  // If the renewal fails, the subscription has most probably expired
+  // already (system was suspended for longer than the lease, system clock
+  // got set forward, ...), so we create a new one.
   if (*subscription_id <= 0 || !renew_subscription (*subscription_id))
     *subscription_id = create_subscription ();
 
@@ -12883,7 +12939,7 @@ main(int argc, char*argv[])
   // Subscribe to CUPS' D-Bus notifications and create a proxy to receive
   // the notifications
   subscription_id = create_subscription ();
-  g_timeout_add_seconds (notify_lease_duration / 2,
+  g_timeout_add_seconds (SUBSCRIPTION_CHECK_INTERVAL,
 			 renew_subscription_timeout,
 			 &subscription_id);
   cups_notifier = cups_notifier_proxy_new_for_bus_sync (G_BUS_TYPE_SYSTEM,
