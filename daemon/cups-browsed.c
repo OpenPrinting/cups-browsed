@@ -35,6 +35,11 @@
 #include <pthread.h>
 
 #include <glib.h>
+#ifdef __linux__
+#  include <stdint.h>
+#  include <glib-unix.h>
+#  include <sys/timerfd.h>
+#endif // __linux__
 
 #ifdef HAVE_AVAHI
 #include <avahi-client/client.h>
@@ -481,11 +486,17 @@ static unsigned int notify_lease_duration = 86400;
 // wall-clock time, so we have to schedule the renewal in wall-clock time,
 // too. A plain GLib timeout of half the lease does not work for that: It
 // runs on the monotonic clock, which stands still while the system is
-// suspended and does not follow steps of the system clock. So we check
-// every SUBSCRIPTION_CHECK_INTERVAL seconds whether the renewal is due.
+// suspended and does not follow steps of the system clock.
+//
+// On Linux we use a timerfd on CLOCK_REALTIME with an absolute expiration
+// time. It fires at the right wall-clock time, and right away if this time
+// has passed while the system was suspended or because the system clock got
+// set forward. On other systems we check every SUBSCRIPTION_CHECK_INTERVAL
+// seconds whether the renewal is due. This is also the interval in which we
+// retry if cupsd cannot be reached.
 #define SUBSCRIPTION_CHECK_INTERVAL 10
 static time_t subscription_renew_time = 0;
-static time_t subscription_last_check = 0;
+static int subscription_timer_fd = -1;
 #ifdef FREQUENT_NETIF_UPDATE
 static int FrequentNetifUpdate = 1;
 #else
@@ -4217,6 +4228,32 @@ autoshutdown_execute (gpointer data)
 }
 
 
+// Let the timer for the renewal of our D-Bus notification subscription
+// expire at the given wall-clock time. Does nothing if we have no timerfd,
+// then renew_subscription_timeout() does the check periodically.
+
+static void
+arm_subscription_timer (time_t when)
+{
+#ifdef TFD_TIMER_ABSTIME
+  struct itimerspec its;
+
+  if (subscription_timer_fd < 0)
+    return;
+
+  memset (&its, 0, sizeof (its));
+  its.it_value.tv_sec = when;
+
+  if (timerfd_settime (subscription_timer_fd, TFD_TIMER_ABSTIME, &its,
+		       NULL) < 0)
+    debug_printf ("Unable to set the timer for the renewal of the CUPS subscription: %s\n",
+		  strerror (errno));
+#else
+  (void)when;
+#endif // TFD_TIMER_ABSTIME
+}
+
+
 // Schedule the next renewal of our D-Bus notification subscription, in
 // wall-clock time, at half of the lease duration which cupsd has actually
 // granted. This can be shorter than what we have asked for
@@ -4239,8 +4276,8 @@ schedule_subscription_renewal (ipp_t *resp)
     lease = granted;
   }
 
-  subscription_last_check = time (NULL);
-  subscription_renew_time = subscription_last_check + lease / 2;
+  subscription_renew_time = time (NULL) + lease / 2;
+  arm_subscription_timer (subscription_renew_time);
 }
 
 
@@ -4333,30 +4370,65 @@ renew_subscription (int id)
 }
 
 
+// Renew our D-Bus notification subscription. If the renewal fails, the
+// subscription has most probably expired already (system was suspended for
+// longer than the lease, system clock got set forward, ...), so we create
+// a new one. If this fails, too, we try again soon.
+
+static void
+update_subscription (int *subscription_id)
+{
+  if (*subscription_id <= 0 || !renew_subscription (*subscription_id))
+    *subscription_id = create_subscription ();
+
+  if (*subscription_id <= 0)
+  {
+    subscription_renew_time = time (NULL) + SUBSCRIPTION_CHECK_INTERVAL;
+    arm_subscription_timer (subscription_renew_time);
+  }
+}
+
+
+#ifdef TFD_TIMER_ABSTIME
+static gboolean
+subscription_timer_cb (gint fd, GIOCondition condition, gpointer userdata)
+{
+  int *subscription_id = userdata;
+  uint64_t expirations;
+
+  (void)condition;
+
+  if (read (fd, &expirations, sizeof (expirations)) < 0)
+    return (TRUE);
+
+  debug_printf("subscription_timer_cb() in THREAD %ld\n", pthread_self());
+
+  if (*subscription_id <= 0 || time (NULL) >= subscription_renew_time)
+    update_subscription (subscription_id);
+  else
+    arm_subscription_timer (subscription_renew_time);
+
+  return (TRUE);
+}
+#endif // TFD_TIMER_ABSTIME
+
+
+// Fallback for systems without timerfd, called every
+// SUBSCRIPTION_CHECK_INTERVAL seconds
+
 static gboolean
 renew_subscription_timeout (gpointer userdata)
 {
   int *subscription_id = userdata;
-  time_t now = time (NULL);
 
-  // Called every SUBSCRIPTION_CHECK_INTERVAL seconds. Only act if we have
-  // no subscription, if the renewal is due in wall-clock time, or if the
-  // system clock got set back, as then our schedule is not valid any more.
-  if (*subscription_id > 0 &&
-      now >= subscription_last_check && now < subscription_renew_time)
-  {
-    subscription_last_check = now;
+  // Only act if we have no subscription or if the renewal is due in
+  // wall-clock time
+  if (*subscription_id > 0 && time (NULL) < subscription_renew_time)
     return (TRUE);
-  }
-  subscription_last_check = now;
 
   debug_printf("renew_subscription_timeout() in THREAD %ld\n", pthread_self());
 
-  // If the renewal fails, the subscription has most probably expired
-  // already (system was suspended for longer than the lease, system clock
-  // got set forward, ...), so we create a new one.
-  if (*subscription_id <= 0 || !renew_subscription (*subscription_id))
-    *subscription_id = create_subscription ();
+  update_subscription (subscription_id);
 
   return (TRUE);
 }
@@ -12938,10 +13010,21 @@ main(int argc, char*argv[])
 
   // Subscribe to CUPS' D-Bus notifications and create a proxy to receive
   // the notifications
-  subscription_id = create_subscription ();
-  g_timeout_add_seconds (SUBSCRIPTION_CHECK_INTERVAL,
-			 renew_subscription_timeout,
-			 &subscription_id);
+#ifdef TFD_TIMER_ABSTIME
+  subscription_timer_fd = timerfd_create (CLOCK_REALTIME,
+					  TFD_NONBLOCK | TFD_CLOEXEC);
+  if (subscription_timer_fd >= 0)
+    g_unix_fd_add (subscription_timer_fd, G_IO_IN, subscription_timer_cb,
+		   &subscription_id);
+  else
+    debug_printf ("Unable to create a timer for the renewal of the CUPS subscription, checking periodically instead: %s\n",
+		  strerror (errno));
+#endif // TFD_TIMER_ABSTIME
+  update_subscription (&subscription_id);
+  if (subscription_timer_fd < 0)
+    g_timeout_add_seconds (SUBSCRIPTION_CHECK_INTERVAL,
+			   renew_subscription_timeout,
+			   &subscription_id);
   cups_notifier = cups_notifier_proxy_new_for_bus_sync (G_BUS_TYPE_SYSTEM,
 							0,
 							NULL,
