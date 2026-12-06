@@ -134,7 +134,7 @@ if RCLINKS
 	$(INSTALL) -d -m 755 $(DESTDIR)$(INITDIR)/rc0.d; \
 	$(LN_S) -f ../init.d/cups-browsed $(DESTDIR)$(INITDIR)/rc0.d/K$(RCSTOP)cups-browsed;
 endif
-	chmod 700 $(DESTDIR)/$(pkgbackenddir)/implicitclass
+	chmod 755 $(DESTDIR)/$(pkgbackenddir)/implicitclass
 
 uninstall-hook:
 if RCLINKS
