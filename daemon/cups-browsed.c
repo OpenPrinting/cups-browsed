@@ -805,13 +805,24 @@ copy_media(void *media,
     copy->media_type = NULL;
     if (data->media_source != NULL)
     {
-      copy->media_source = (char *)malloc(sizeof(char)*32);
-      strcpy(copy->media_source, data->media_source);
+      if ((copy->media_source = (char *)malloc(sizeof(char)*32)) != NULL)
+        strcpy(copy->media_source, data->media_source);
+      else
+      {
+        free(copy);
+        return (NULL);
+      }
     }
     if (data->media_type != NULL)
     {
-      copy->media_type = (char *)malloc(sizeof(char)*32);;
-      strcpy(copy->media_type, data->media_type);
+      if ((copy->media_type = (char *)malloc(sizeof(char)*32)) != NULL)
+        strcpy(copy->media_type, data->media_type);
+      else
+      {
+        free(copy->media_source);
+        free(copy);
+        return (NULL);
+      }
     }
   }
   return (copy);
