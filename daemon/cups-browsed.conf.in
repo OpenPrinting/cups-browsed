@@ -123,6 +123,16 @@ BrowseRemoteProtocols @BROWSEREMOTEPROTOCOLS@
 
 # BrowseTimeout 300
 
+
+# When all DNS-SD services of a discovered printer disappear, wait the
+# given number of seconds before removing its local queue. If the
+# printer re-appears during this time (many printers withdraw and
+# re-announce their services briefly, for example due to Wi-Fi power
+# saving), the queue is kept instead of being deleted and re-created.
+# 0 removes the queue immediately.
+
+# DNSSDRemovalDelay 30
+
 # Filtering of remote printers by other properties than IP addresses
 # of their servers
 
