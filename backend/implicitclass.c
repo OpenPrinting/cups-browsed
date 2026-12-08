@@ -399,6 +399,16 @@ main(int  argc,				// I - Number of command-line args
 
       if (retval)
       {
+	// If the IPP backend reports that the job got canceled at the
+	// printer, cancel the job instead of letting CUPS retry it.
+	// Other exit statuses stay CUPS_BACKEND_FAILED, as one failing
+	// destination should not, for example, stop the whole queue.
+	// Older libcupsfilters versions always return 1 here.
+	if (retval == CUPS_BACKEND_CANCEL)
+	{
+	  fprintf(stderr, "INFO: Job canceled at the printer.\n");
+	  return (CUPS_BACKEND_CANCEL);
+	}
 	fprintf(stderr, "ERROR: Job processing failed.\n");
 	return (CUPS_BACKEND_FAILED);
       }
