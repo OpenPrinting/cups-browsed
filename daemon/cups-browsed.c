@@ -413,6 +413,7 @@ static unsigned int BrowseLocalProtocols = 0;
 static unsigned int BrowseRemoteProtocols = BROWSE_DNSSD;
 static unsigned int BrowseInterval = 60;
 static unsigned int BrowseTimeout = 300;
+static unsigned int DNSSDRemovalDelay = 30;
 static uint16_t BrowsePort = 631;
 static browsepoll_t **BrowsePoll = NULL;
 static unsigned int NewBrowsePollQueuesShared = 0;
@@ -10730,6 +10731,18 @@ browse_callback(AvahiServiceBrowser *b,
 		debug_printf("Removing printer with Service name \"%s\", Domain \"%s\", all discovered instances disappeared.\n",
 			     p->service_name, p->domain);
 		remove_printer_entry(p);
+
+		// Printers often withdraw and re-announce their DNS-SD
+		// services within a few seconds (Wi-Fi power saving, DHCP
+		// lease renewal, ...). Keep the queue for a short time, so
+		// that it is re-used if the printer re-appears, instead of
+		// deleting and re-creating it.
+		if (DNSSDRemovalDelay > 0)
+		{
+		  p->timeout = time(NULL) + DNSSDRemovalDelay;
+		  debug_printf("Removing the queue for %s in %u sec unless the printer re-appears.\n",
+			       p->queue_name, DNSSDRemovalDelay);
+		}
 	      }
 	    }
 
@@ -12016,6 +12029,19 @@ read_configuration (const char *filename)
       else
 	debug_printf("Invalid %s value: %d\n",
 		     line, t);
+    }
+    else if (!strcasecmp(line, "DNSSDRemovalDelay") && value)
+    {
+      int t = atoi(value);
+      if (t >= 0)
+      {
+	DNSSDRemovalDelay = t;
+	debug_printf("Set DNSSDRemovalDelay to %d sec.\n",
+		     t);
+      }
+      else
+	debug_printf("Invalid DNSSDRemovalDelay value: %d\n",
+		     t);
     }
     else if (!strcasecmp(line, "DomainSocket") && value)
     {

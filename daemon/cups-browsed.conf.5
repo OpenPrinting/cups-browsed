@@ -439,6 +439,21 @@ operation. The timeout applies to each one of those operations.
 
 .fam T
 .fi
+When all DNS-SD services of a discovered printer disappear,
+cups-browsed waits the number of seconds given by the
+DNSSDRemovalDelay directive before removing the printer's local
+queue. If the printer re-appears during this time (many printers
+withdraw and re-announce their services briefly, for example due to
+Wi-Fi power saving), the existing queue is kept instead of being
+deleted and re-created. A value of 0 removes the queue immediately.
+The default is 30 seconds.
+.PP
+.nf
+.fam C
+        DNSSDRemovalDelay 30
+
+.fam T
+.fi
 The AllowResharingRemoteCUPSPrinters directive determines whether a
 print queue pointing to a remote CUPS queue will be re-shared to the
 local network or not. Since the queues generated using the BrowsePoll
