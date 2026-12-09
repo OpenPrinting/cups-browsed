@@ -7418,6 +7418,86 @@ remove_printer_entry(remote_printer_t *p)
 }
 
 
+//
+// Match a PPD directive keyword at the start of `line` (ignoring optional
+// horizontal whitespace before ':').  Returns 2 for *cupsFilter/*cupsFilter2,
+// 1 for *cupsPreFilter/*cupsPreFilter2 or *FoomaticRIP*, and 0 otherwise.
+//
+static int
+ppd_filter_directive_type(const char *line)
+{
+  const char *p;
+  static const char * const filter_keys[] = {
+    "cupsFilter", "cupsFilter2"
+  };
+  static const char * const drop_keys[] = {
+    "cupsPreFilter", "cupsPreFilter2"
+  };
+  size_t i;
+
+  if (!line || *line != '*')
+    return (0);
+  p = line + 1;
+
+  for (i = 0; i < sizeof(filter_keys) / sizeof(filter_keys[0]); i ++)
+  {
+    size_t len = strlen(filter_keys[i]);
+    if (!strncasecmp(p, filter_keys[i], len))
+    {
+      const char *q = p + len;
+      while (*q == ' ' || *q == '\t')
+	q ++;
+      if (*q == ':')
+	return (2);
+    }
+  }
+
+  for (i = 0; i < sizeof(drop_keys) / sizeof(drop_keys[0]); i ++)
+  {
+    size_t len = strlen(drop_keys[i]);
+    if (!strncasecmp(p, drop_keys[i], len))
+    {
+      const char *q = p + len;
+      while (*q == ' ' || *q == '\t')
+	q ++;
+      if (*q == ':')
+	return (1);
+    }
+  }
+
+  if (!strncasecmp(p, "FoomaticRIP", 11))
+  {
+    const char *q = p + 11;
+    if (*q == ':' || isspace((unsigned char)*q) || isalnum((unsigned char)*q))
+      return (strchr(q, ':') != NULL ? 1 : 0);
+  }
+
+  return (0);
+}
+
+
+//
+// Return non-zero if `line` opens a quoted PPD value that is not closed on
+// the same line (so subsequent lines belong to this directive).
+//
+static int
+ppd_quoted_value_unclosed(const char *line)
+{
+  const char *colon = strchr(line, ':');
+  const char *p;
+
+  if (!colon)
+    return (0);
+  p = colon + 1;
+  while (*p == ' ' || *p == '\t')
+    p ++;
+  if (*p != '"')
+    return (0);
+  p ++;
+  return (strchr(p, '"') == NULL);
+}
+
+
 static void
 create_queue(void* arg)
 {
@@ -8133,33 +8213,35 @@ create_queue(void* arg)
     ap_remote_queue_id_line_inserted = 0;
     while (cupsFileGets(in, line, sizeof(line)))
     {
-      if (!strncmp(line, "*cupsFilter:", 12) ||
-	  !strncmp(line, "*cupsFilter2:", 13))
+      int filter_type = ppd_filter_directive_type(line);
+      if (filter_type > 0)
       {
-	// "*cupfFilter(2): ..." line: Remove it and replace the first
-	// one by a line which makes the data get converted to PDF
-	// (application/vnd.cups-pdf, pdftopdf filter applied) before
-	// being passed on to the backend
-	if (new_cupsfilter_line_inserted == 0)
+	// "*cupsFilter(2): ..." / "*cupsPreFilter(2): ..." / "*FoomaticRIP*: ..."
+	// Remove it and, for "*cupsFilter(2):", replace the first one by a
+	// line which makes the data get converted to PDF before being passed
+	// on to the backend.
+	if (filter_type == 2 && new_cupsfilter_line_inserted == 0)
 	{
 	  cupsFilePrintf(out,
 			 "*cupsFilter2: \"application/vnd.cups-pdf application/pdf 0 -\"\n");
 	  new_cupsfilter_line_inserted = 1;
 	}
-	// Find the end of the "*cupsFilter(2): ..." entry in the
-	// case it spans more than one line
-	do
+	// If the directive opens a multi-line quoted value, consume lines
+	// until the closing quote.
+	if (ppd_quoted_value_unclosed(line))
 	{
-	  if (strlen(line) != 0)
+	  while (cupsFileGets(in, line, sizeof(line)))
 	  {
-	    char *ptr = line + strlen(line) - 1;
-	    while(isspace(*ptr) && ptr > line)
-	      ptr --;
-	    if (*ptr == '"')
-	      break;
+	    if (strlen(line) != 0)
+	    {
+	      char *ptr = line + strlen(line) - 1;
+	      while (isspace((unsigned char)*ptr) && ptr > line)
+		ptr --;
+	      if (*ptr == '"')
+		break;
+	    }
 	  }
 	}
-	while (cupsFileGets(in, line, sizeof(line)));
       }
       else if (!strncmp(line, "*Default", 8))
       {
