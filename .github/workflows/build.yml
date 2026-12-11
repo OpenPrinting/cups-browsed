@@ -30,8 +30,14 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   build-matrix:
+    permissions:
+      contents: read
+      packages: write
     name: Build & Test (${{ matrix.arch }}, ${{ matrix.cups }})
     runs-on: ${{ matrix.runs-on }}
     # The source-2.5.x leg builds its CUPS / libcupsfilters / libppd from
