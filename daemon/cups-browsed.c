@@ -2152,109 +2152,122 @@ get_mimetype_attributes(ipp_t *printer_attributes)
 #endif // 0
 
 
+// PPD choice names for the finishings enum values, as ppdCreatePPDFromIPP2()
+// of libppd writes them into the PPD file (StapleLocation, PunchMedia, and
+// FoldType options)
+static const struct
+{
+  int		value;
+  const char	*ppd_keyword;
+} finishing_ppd_keywords[] =
+{
+  // Generic
+  { IPP_FINISHINGS_STAPLE,                    "SingleAuto" },
+  { IPP_FINISHINGS_PUNCH,                     "SingleAuto" },
+  { IPP_FINISHINGS_BIND,                      "BindAuto" },
+  { IPP_FINISHINGS_SADDLE_STITCH,             "SaddleStitch" },
+  { IPP_FINISHINGS_EDGE_STITCH,               "EdgeStitchAuto" },
+  { IPP_FINISHINGS_FOLD,                      "Auto" },
+  // Staple and edge stitch
+  { IPP_FINISHINGS_STAPLE_TOP_LEFT,           "SinglePortrait" },
+  { IPP_FINISHINGS_STAPLE_BOTTOM_LEFT,        "SingleRevLandscape" },
+  { IPP_FINISHINGS_STAPLE_TOP_RIGHT,          "SingleLandscape" },
+  { IPP_FINISHINGS_STAPLE_BOTTOM_RIGHT,       "SingleRevPortrait" },
+  { IPP_FINISHINGS_EDGE_STITCH_LEFT,          "EdgeStitchPortrait" },
+  { IPP_FINISHINGS_EDGE_STITCH_TOP,           "EdgeStitchLandscape" },
+  { IPP_FINISHINGS_EDGE_STITCH_RIGHT,         "EdgeStitchRevPortrait" },
+  { IPP_FINISHINGS_EDGE_STITCH_BOTTOM,        "EdgeStitchRevLandscape" },
+  { IPP_FINISHINGS_STAPLE_DUAL_LEFT,          "DualPortrait" },
+  { IPP_FINISHINGS_STAPLE_DUAL_TOP,           "DualLandscape" },
+  { IPP_FINISHINGS_STAPLE_DUAL_RIGHT,         "DualRevPortrait" },
+  { IPP_FINISHINGS_STAPLE_DUAL_BOTTOM,        "DualRevLandscape" },
+  { IPP_FINISHINGS_STAPLE_TRIPLE_LEFT,        "TriplePortrait" },
+  { IPP_FINISHINGS_STAPLE_TRIPLE_TOP,         "TripleLandscape" },
+  { IPP_FINISHINGS_STAPLE_TRIPLE_RIGHT,       "TripleRevPortrait" },
+  { IPP_FINISHINGS_STAPLE_TRIPLE_BOTTOM,      "TripleRevLandscape" },
+  // Bind
+  { IPP_FINISHINGS_BIND_LEFT,                 "BindPortrait" },
+  { IPP_FINISHINGS_BIND_TOP,                  "BindLandscape" },
+  { IPP_FINISHINGS_BIND_RIGHT,                "BindRevPortrait" },
+  { IPP_FINISHINGS_BIND_BOTTOM,               "BindRevLandscape" },
+  // Punch
+  { IPP_FINISHINGS_PUNCH_TOP_LEFT,            "SinglePortrait" },
+  { IPP_FINISHINGS_PUNCH_BOTTOM_LEFT,         "SingleRevLandscape" },
+  { IPP_FINISHINGS_PUNCH_TOP_RIGHT,           "SingleLandscape" },
+  { IPP_FINISHINGS_PUNCH_BOTTOM_RIGHT,        "SingleRevPortrait" },
+  { IPP_FINISHINGS_PUNCH_DUAL_LEFT,           "DualPortrait" },
+  { IPP_FINISHINGS_PUNCH_DUAL_TOP,            "DualLandscape" },
+  { IPP_FINISHINGS_PUNCH_DUAL_RIGHT,          "DualRevPortrait" },
+  { IPP_FINISHINGS_PUNCH_DUAL_BOTTOM,         "DualRevLandscape" },
+  { IPP_FINISHINGS_PUNCH_TRIPLE_LEFT,         "TriplePortrait" },
+  { IPP_FINISHINGS_PUNCH_TRIPLE_TOP,          "TripleLandscape" },
+  { IPP_FINISHINGS_PUNCH_TRIPLE_RIGHT,        "TripleRevPortrait" },
+  { IPP_FINISHINGS_PUNCH_TRIPLE_BOTTOM,       "TripleRevLandscape" },
+  { IPP_FINISHINGS_PUNCH_QUAD_LEFT,           "QuadPortrait" },
+  { IPP_FINISHINGS_PUNCH_QUAD_TOP,            "QuadLandscape" },
+  { IPP_FINISHINGS_PUNCH_QUAD_RIGHT,          "QuadRevPortrait" },
+  { IPP_FINISHINGS_PUNCH_QUAD_BOTTOM,         "QuadRevLandscape" },
+  { IPP_FINISHINGS_PUNCH_MULTIPLE_LEFT,       "MultiplePortrait" },
+  { IPP_FINISHINGS_PUNCH_MULTIPLE_TOP,        "MultipleLandscape" },
+  { IPP_FINISHINGS_PUNCH_MULTIPLE_RIGHT,      "MultipleRevPortrait" },
+  { IPP_FINISHINGS_PUNCH_MULTIPLE_BOTTOM,     "MultipleRevLandscape" },
+  // Punch (CUPS vendor values)
+  { IPP_FINISHINGS_CUPS_PUNCH_TOP_LEFT,       "SinglePortrait" },
+  { IPP_FINISHINGS_CUPS_PUNCH_BOTTOM_LEFT,    "SingleRevLandscape" },
+  { IPP_FINISHINGS_CUPS_PUNCH_TOP_RIGHT,      "SingleLandscape" },
+  { IPP_FINISHINGS_CUPS_PUNCH_BOTTOM_RIGHT,   "SingleRevPortrait" },
+  { IPP_FINISHINGS_CUPS_PUNCH_DUAL_LEFT,      "DualPortrait" },
+  { IPP_FINISHINGS_CUPS_PUNCH_DUAL_TOP,       "DualLandscape" },
+  { IPP_FINISHINGS_CUPS_PUNCH_DUAL_RIGHT,     "DualRevPortrait" },
+  { IPP_FINISHINGS_CUPS_PUNCH_DUAL_BOTTOM,    "DualRevLandscape" },
+  { IPP_FINISHINGS_CUPS_PUNCH_TRIPLE_LEFT,    "TriplePortrait" },
+  { IPP_FINISHINGS_CUPS_PUNCH_TRIPLE_TOP,     "TripleLandscape" },
+  { IPP_FINISHINGS_CUPS_PUNCH_TRIPLE_RIGHT,   "TripleRevPortrait" },
+  { IPP_FINISHINGS_CUPS_PUNCH_TRIPLE_BOTTOM,  "TripleRevLandscape" },
+  { IPP_FINISHINGS_CUPS_PUNCH_QUAD_LEFT,      "QuadPortrait" },
+  { IPP_FINISHINGS_CUPS_PUNCH_QUAD_TOP,       "QuadLandscape" },
+  { IPP_FINISHINGS_CUPS_PUNCH_QUAD_RIGHT,     "QuadRevPortrait" },
+  { IPP_FINISHINGS_CUPS_PUNCH_QUAD_BOTTOM,    "QuadRevLandscape" },
+  // Fold
+  { IPP_FINISHINGS_FOLD_ACCORDION,            "Accordion" },
+  { IPP_FINISHINGS_FOLD_DOUBLE_GATE,          "DoubleGate" },
+  { IPP_FINISHINGS_FOLD_GATE,                 "Gate" },
+  { IPP_FINISHINGS_FOLD_HALF,                 "Half" },
+  { IPP_FINISHINGS_FOLD_HALF_Z,               "HalfZ" },
+  { IPP_FINISHINGS_FOLD_LEFT_GATE,            "LeftGate" },
+  { IPP_FINISHINGS_FOLD_LETTER,               "Letter" },
+  { IPP_FINISHINGS_FOLD_PARALLEL,             "Parallel" },
+  { IPP_FINISHINGS_FOLD_POSTER,               "XFold" },
+  { IPP_FINISHINGS_FOLD_RIGHT_GATE,           "RightGate" },
+  { IPP_FINISHINGS_FOLD_Z,                    "ZFold" },
+  { IPP_FINISHINGS_FOLD_ENGINEERING_Z,        "EngineeringZ" },
+  // Fold (CUPS vendor values)
+  { IPP_FINISHINGS_CUPS_FOLD_ACCORDION,       "Accordion" },
+  { IPP_FINISHINGS_CUPS_FOLD_DOUBLE_GATE,     "DoubleGate" },
+  { IPP_FINISHINGS_CUPS_FOLD_GATE,            "Gate" },
+  { IPP_FINISHINGS_CUPS_FOLD_HALF,            "Half" },
+  { IPP_FINISHINGS_CUPS_FOLD_HALF_Z,          "HalfZ" },
+  { IPP_FINISHINGS_CUPS_FOLD_LEFT_GATE,       "LeftGate" },
+  { IPP_FINISHINGS_CUPS_FOLD_LETTER,          "Letter" },
+  { IPP_FINISHINGS_CUPS_FOLD_PARALLEL,        "Parallel" },
+  { IPP_FINISHINGS_CUPS_FOLD_POSTER,          "XFold" },
+  { IPP_FINISHINGS_CUPS_FOLD_RIGHT_GATE,      "RightGate" },
+  { IPP_FINISHINGS_CUPS_FOLD_Z,               "ZFold" }
+};
+
+
 // finishing_ppd_keyword: Returns the PPD choice name for the finishings enum
-//                        value, as ppdCreatePPDFromIPP2() of libppd writes it
-//                        into the PPD file
+//                        value, NULL if there is none
 static const char *
 finishing_ppd_keyword(int value)
 {
-  static const struct
-  {
-    int		value;
-    const char	*ppd_keyword;
-  } keywords[] =
-  {
-    { IPP_FINISHINGS_STAPLE,                    "SingleAuto" },
-    { IPP_FINISHINGS_PUNCH,                     "SingleAuto" },
-    { IPP_FINISHINGS_BIND,                      "BindAuto" },
-    { IPP_FINISHINGS_SADDLE_STITCH,             "SaddleStitch" },
-    { IPP_FINISHINGS_EDGE_STITCH,               "EdgeStitchAuto" },
-    { IPP_FINISHINGS_FOLD,                      "Auto" },
-    { IPP_FINISHINGS_STAPLE_TOP_LEFT,           "SinglePortrait" },
-    { IPP_FINISHINGS_STAPLE_BOTTOM_LEFT,        "SingleRevLandscape" },
-    { IPP_FINISHINGS_STAPLE_TOP_RIGHT,          "SingleLandscape" },
-    { IPP_FINISHINGS_STAPLE_BOTTOM_RIGHT,       "SingleRevPortrait" },
-    { IPP_FINISHINGS_EDGE_STITCH_LEFT,          "EdgeStitchPortrait" },
-    { IPP_FINISHINGS_EDGE_STITCH_TOP,           "EdgeStitchLandscape" },
-    { IPP_FINISHINGS_EDGE_STITCH_RIGHT,         "EdgeStitchRevPortrait" },
-    { IPP_FINISHINGS_EDGE_STITCH_BOTTOM,        "EdgeStitchRevLandscape" },
-    { IPP_FINISHINGS_STAPLE_DUAL_LEFT,          "DualPortrait" },
-    { IPP_FINISHINGS_STAPLE_DUAL_TOP,           "DualLandscape" },
-    { IPP_FINISHINGS_STAPLE_DUAL_RIGHT,         "DualRevPortrait" },
-    { IPP_FINISHINGS_STAPLE_DUAL_BOTTOM,        "DualRevLandscape" },
-    { IPP_FINISHINGS_STAPLE_TRIPLE_LEFT,        "TriplePortrait" },
-    { IPP_FINISHINGS_STAPLE_TRIPLE_TOP,         "TripleLandscape" },
-    { IPP_FINISHINGS_STAPLE_TRIPLE_RIGHT,       "TripleRevPortrait" },
-    { IPP_FINISHINGS_STAPLE_TRIPLE_BOTTOM,      "TripleRevLandscape" },
-    { IPP_FINISHINGS_BIND_LEFT,                 "BindPortrait" },
-    { IPP_FINISHINGS_BIND_TOP,                  "BindLandscape" },
-    { IPP_FINISHINGS_BIND_RIGHT,                "BindRevPortrait" },
-    { IPP_FINISHINGS_BIND_BOTTOM,               "BindRevLandscape" },
-    { IPP_FINISHINGS_PUNCH_TOP_LEFT,            "SinglePortrait" },
-    { IPP_FINISHINGS_PUNCH_BOTTOM_LEFT,         "SingleRevLandscape" },
-    { IPP_FINISHINGS_PUNCH_TOP_RIGHT,           "SingleLandscape" },
-    { IPP_FINISHINGS_PUNCH_BOTTOM_RIGHT,        "SingleRevPortrait" },
-    { IPP_FINISHINGS_PUNCH_DUAL_LEFT,           "DualPortrait" },
-    { IPP_FINISHINGS_PUNCH_DUAL_TOP,            "DualLandscape" },
-    { IPP_FINISHINGS_PUNCH_DUAL_RIGHT,          "DualRevPortrait" },
-    { IPP_FINISHINGS_PUNCH_DUAL_BOTTOM,         "DualRevLandscape" },
-    { IPP_FINISHINGS_PUNCH_TRIPLE_LEFT,         "TriplePortrait" },
-    { IPP_FINISHINGS_PUNCH_TRIPLE_TOP,          "TripleLandscape" },
-    { IPP_FINISHINGS_PUNCH_TRIPLE_RIGHT,        "TripleRevPortrait" },
-    { IPP_FINISHINGS_PUNCH_TRIPLE_BOTTOM,       "TripleRevLandscape" },
-    { IPP_FINISHINGS_PUNCH_QUAD_LEFT,           "QuadPortrait" },
-    { IPP_FINISHINGS_PUNCH_QUAD_TOP,            "QuadLandscape" },
-    { IPP_FINISHINGS_PUNCH_QUAD_RIGHT,          "QuadRevPortrait" },
-    { IPP_FINISHINGS_PUNCH_QUAD_BOTTOM,         "QuadRevLandscape" },
-    { IPP_FINISHINGS_PUNCH_MULTIPLE_LEFT,       "MultiplePortrait" },
-    { IPP_FINISHINGS_PUNCH_MULTIPLE_TOP,        "MultipleLandscape" },
-    { IPP_FINISHINGS_PUNCH_MULTIPLE_RIGHT,      "MultipleRevPortrait" },
-    { IPP_FINISHINGS_PUNCH_MULTIPLE_BOTTOM,     "MultipleRevLandscape" },
-    { IPP_FINISHINGS_CUPS_PUNCH_TOP_LEFT,       "SinglePortrait" },
-    { IPP_FINISHINGS_CUPS_PUNCH_BOTTOM_LEFT,    "SingleRevLandscape" },
-    { IPP_FINISHINGS_CUPS_PUNCH_TOP_RIGHT,      "SingleLandscape" },
-    { IPP_FINISHINGS_CUPS_PUNCH_BOTTOM_RIGHT,   "SingleRevPortrait" },
-    { IPP_FINISHINGS_CUPS_PUNCH_DUAL_LEFT,      "DualPortrait" },
-    { IPP_FINISHINGS_CUPS_PUNCH_DUAL_TOP,       "DualLandscape" },
-    { IPP_FINISHINGS_CUPS_PUNCH_DUAL_RIGHT,     "DualRevPortrait" },
-    { IPP_FINISHINGS_CUPS_PUNCH_DUAL_BOTTOM,    "DualRevLandscape" },
-    { IPP_FINISHINGS_CUPS_PUNCH_TRIPLE_LEFT,    "TriplePortrait" },
-    { IPP_FINISHINGS_CUPS_PUNCH_TRIPLE_TOP,     "TripleLandscape" },
-    { IPP_FINISHINGS_CUPS_PUNCH_TRIPLE_RIGHT,   "TripleRevPortrait" },
-    { IPP_FINISHINGS_CUPS_PUNCH_TRIPLE_BOTTOM,  "TripleRevLandscape" },
-    { IPP_FINISHINGS_CUPS_PUNCH_QUAD_LEFT,      "QuadPortrait" },
-    { IPP_FINISHINGS_CUPS_PUNCH_QUAD_TOP,       "QuadLandscape" },
-    { IPP_FINISHINGS_CUPS_PUNCH_QUAD_RIGHT,     "QuadRevPortrait" },
-    { IPP_FINISHINGS_CUPS_PUNCH_QUAD_BOTTOM,    "QuadRevLandscape" },
-    { IPP_FINISHINGS_FOLD_ACCORDION,            "Accordion" },
-    { IPP_FINISHINGS_FOLD_DOUBLE_GATE,          "DoubleGate" },
-    { IPP_FINISHINGS_FOLD_GATE,                 "Gate" },
-    { IPP_FINISHINGS_FOLD_HALF,                 "Half" },
-    { IPP_FINISHINGS_FOLD_HALF_Z,               "HalfZ" },
-    { IPP_FINISHINGS_FOLD_LEFT_GATE,            "LeftGate" },
-    { IPP_FINISHINGS_FOLD_LETTER,               "Letter" },
-    { IPP_FINISHINGS_FOLD_PARALLEL,             "Parallel" },
-    { IPP_FINISHINGS_FOLD_POSTER,               "XFold" },
-    { IPP_FINISHINGS_FOLD_RIGHT_GATE,           "RightGate" },
-    { IPP_FINISHINGS_FOLD_Z,                    "ZFold" },
-    { IPP_FINISHINGS_FOLD_ENGINEERING_Z,        "EngineeringZ" },
-    { IPP_FINISHINGS_CUPS_FOLD_ACCORDION,       "Accordion" },
-    { IPP_FINISHINGS_CUPS_FOLD_DOUBLE_GATE,     "DoubleGate" },
-    { IPP_FINISHINGS_CUPS_FOLD_GATE,            "Gate" },
-    { IPP_FINISHINGS_CUPS_FOLD_HALF,            "Half" },
-    { IPP_FINISHINGS_CUPS_FOLD_HALF_Z,          "HalfZ" },
-    { IPP_FINISHINGS_CUPS_FOLD_LEFT_GATE,       "LeftGate" },
-    { IPP_FINISHINGS_CUPS_FOLD_LETTER,          "Letter" },
-    { IPP_FINISHINGS_CUPS_FOLD_PARALLEL,        "Parallel" },
-    { IPP_FINISHINGS_CUPS_FOLD_POSTER,          "XFold" },
-    { IPP_FINISHINGS_CUPS_FOLD_RIGHT_GATE,      "RightGate" },
-    { IPP_FINISHINGS_CUPS_FOLD_Z,               "ZFold" }
-  };
   size_t	i;
 
-  for (i = 0; i < sizeof(keywords) / sizeof(keywords[0]); i ++)
-    if (keywords[i].value == value)
-      return (keywords[i].ppd_keyword);
+  for (i = 0;
+       i < sizeof(finishing_ppd_keywords) / sizeof(finishing_ppd_keywords[0]);
+       i ++)
+    if (finishing_ppd_keywords[i].value == value)
+      return (finishing_ppd_keywords[i].ppd_keyword);
   return (NULL);
 }
 
