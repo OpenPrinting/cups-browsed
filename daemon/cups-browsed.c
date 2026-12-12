@@ -2152,9 +2152,13 @@ get_mimetype_attributes(ipp_t *printer_attributes)
 #endif // 0
 
 
-// PPD choice names for the finishings enum values, as ppdCreatePPDFromIPP2()
-// of libppd writes them into the PPD file (StapleLocation, PunchMedia, and
-// FoldType options)
+#ifdef HAVE_PPDFINISHINGSPPDKEYWORD
+#  define finishing_ppd_keyword(value) ppdFinishingsPPDKeyword(value)
+#else
+// Copy of ppdFinishingsKeywords[] of libppd for libppd versions without
+// ppdFinishingsPPDKeyword(), remove when cups-browsed requires a newer libppd.
+// These are the PPD choice names which ppdCreatePPDFromIPP2() writes for the
+// finishings enum values (StapleLocation, PunchMedia, and FoldType options)
 static const struct
 {
   int		value;
@@ -2270,6 +2274,7 @@ finishing_ppd_keyword(int value)
       return (finishing_ppd_keywords[i].ppd_keyword);
   return (NULL);
 }
+#endif // HAVE_PPDFINISHINGSPPDKEYWORD
 
 
 // get_staplelocation: This function returns the supported staple locations of

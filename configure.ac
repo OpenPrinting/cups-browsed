@@ -170,6 +170,10 @@ PKG_CHECK_MODULES([LIBCUPSFILTERS], [libcupsfilters])
 # Check for libppd
 # ================
 PKG_CHECK_MODULES([LIBPPD], [libppd])
+SAVELIBS="$LIBS"
+LIBS="$LIBPPD_LIBS $LIBS"
+AC_CHECK_FUNCS([ppdFinishingsPPDKeyword])
+LIBS="$SAVELIBS"
 
 # ==========================
 # cups-browsed configuration
