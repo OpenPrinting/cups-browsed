@@ -2152,6 +2152,119 @@ get_mimetype_attributes(ipp_t *printer_attributes)
 #endif // 0
 
 
+// finishing_ppd_keyword: Returns the PPD choice name which libppd's PPD
+//                        generator uses for the finishings enum value, so
+//                        that we can compare with the PPD option settings
+//                        of jobs and write valid UIConstraints
+static const char *
+finishing_ppd_keyword(int value)
+{
+  static const char * const base_keywords[] =
+  {
+    NULL,				// none
+    "SingleAuto",			// staple
+    "SingleAuto",			// punch
+    NULL,				// cover
+    "BindAuto",				// bind
+    "SaddleStitch",			// saddle-stitch
+    "EdgeStitchAuto",			// edge-stitch
+    "Auto",				// fold
+    NULL,				// trim
+    NULL,				// bale
+    NULL,				// booklet-maker
+    NULL,				// jog-offset
+    NULL,				// coat
+    NULL				// laminate
+  };
+  static const char * const staple_keywords[] =
+  {
+    "SinglePortrait",
+    "SingleRevLandscape",
+    "SingleLandscape",
+    "SingleRevPortrait",
+    "EdgeStitchPortrait",
+    "EdgeStitchLandscape",
+    "EdgeStitchRevPortrait",
+    "EdgeStitchRevLandscape",
+    "DualPortrait",
+    "DualLandscape",
+    "DualRevPortrait",
+    "DualRevLandscape",
+    "TriplePortrait",
+    "TripleLandscape",
+    "TripleRevPortrait",
+    "TripleRevLandscape"
+  };
+  static const char * const bind_keywords[] =
+  {
+    "BindPortrait",
+    "BindLandscape",
+    "BindRevPortrait",
+    "BindRevLandscape"
+  };
+  static const char * const punch_keywords[] =
+  {
+    "SinglePortrait",
+    "SingleRevLandscape",
+    "SingleLandscape",
+    "SingleRevPortrait",
+    "DualPortrait",
+    "DualLandscape",
+    "DualRevPortrait",
+    "DualRevLandscape",
+    "TriplePortrait",
+    "TripleLandscape",
+    "TripleRevPortrait",
+    "TripleRevLandscape",
+    "QuadPortrait",
+    "QuadLandscape",
+    "QuadRevPortrait",
+    "QuadRevLandscape",
+    "MultiplePortrait",
+    "MultipleLandscape",
+    "MultipleRevPortrait",
+    "MultipleRevLandscape"
+  };
+  static const char * const fold_keywords[] =
+  {
+    "Accordion",
+    "DoubleGate",
+    "Gate",
+    "Half",
+    "HalfZ",
+    "LeftGate",
+    "Letter",
+    "Parallel",
+    "XFold",
+    "RightGate",
+    "ZFold",
+    "EngineeringZ"
+  };
+
+  if (value >= IPP_FINISHINGS_NONE && value <= IPP_FINISHINGS_LAMINATE)
+    return (base_keywords[value - IPP_FINISHINGS_NONE]);
+  else if (value >= IPP_FINISHINGS_STAPLE_TOP_LEFT &&
+	   value <= IPP_FINISHINGS_STAPLE_TRIPLE_BOTTOM)
+    return (staple_keywords[value - IPP_FINISHINGS_STAPLE_TOP_LEFT]);
+  else if (value >= IPP_FINISHINGS_BIND_LEFT &&
+	   value <= IPP_FINISHINGS_BIND_BOTTOM)
+    return (bind_keywords[value - IPP_FINISHINGS_BIND_LEFT]);
+  else if (value >= IPP_FINISHINGS_PUNCH_TOP_LEFT &&
+	   value <= IPP_FINISHINGS_PUNCH_MULTIPLE_BOTTOM)
+    return (punch_keywords[value - IPP_FINISHINGS_PUNCH_TOP_LEFT]);
+  else if (value >= IPP_FINISHINGS_CUPS_PUNCH_TOP_LEFT &&
+	   value <= IPP_FINISHINGS_CUPS_PUNCH_QUAD_BOTTOM)
+    return (punch_keywords[value - IPP_FINISHINGS_CUPS_PUNCH_TOP_LEFT]);
+  else if (value >= IPP_FINISHINGS_FOLD_ACCORDION &&
+	   value <= IPP_FINISHINGS_FOLD_ENGINEERING_Z)
+    return (fold_keywords[value - IPP_FINISHINGS_FOLD_ACCORDION]);
+  else if (value >= IPP_FINISHINGS_CUPS_FOLD_ACCORDION &&
+	   value <= IPP_FINISHINGS_CUPS_FOLD_Z)
+    return (fold_keywords[value - IPP_FINISHINGS_CUPS_FOLD_ACCORDION]);
+  return (NULL);
+}
+
+
 // get_staplelocation: This function returns the supported staple locations of
 //                     the printer
 static cups_array_t *
@@ -2177,7 +2290,8 @@ get_staplelocation(ipp_t *printer_attributes)
       name  = ippEnumString("finishings", value);
       if (!strncmp(name, "staple-", 7) || !strncmp(name, "bind-", 5) ||
 	  !strncmp(name, "edge-stitch-", 12) || !strcmp(name, "saddle-stitch"))
-        if (!cupsArrayFind(staplelocation, (void*)name))
+        if ((name = finishing_ppd_keyword(value)) != NULL &&
+	    !cupsArrayFind(staplelocation, (void*)name))
           cupsArrayAdd(staplelocation, (void*)name);
     }
   }
@@ -2206,8 +2320,10 @@ get_foldtype(ipp_t *printer_attributes)
     {
       value = ippGetInteger(attr, i);
       name  = ippEnumString("finishings", value);
-      if (!strncmp(name, "fold-", 5))
-        if (!cupsArrayFind(foldtype, (void*)name))
+      if (!strncmp(name, "cups-fold-", 10) || !strcmp(name, "fold") ||
+	  !strncmp(name, "fold-", 5))
+        if ((name = finishing_ppd_keyword(value)) != NULL &&
+	    !cupsArrayFind(foldtype, (void*)name))
           cupsArrayAdd(foldtype, (void*)name);
     }
   }
@@ -2265,8 +2381,9 @@ get_punchmedia(ipp_t *printer_attributes)
     {
       value = ippGetInteger(attr, i);
       name  = ippEnumString("finishings", value);
-      if (!strncmp(name, "punch-", 6))
-        if (!cupsArrayFind(punchmedia, (void*)name))
+      if (!strncmp(name, "cups-punch-", 11) || !strncmp(name, "punch-", 6))
+        if ((name = finishing_ppd_keyword(value)) != NULL &&
+	    !cupsArrayFind(punchmedia, (void*)name))
           cupsArrayAdd(punchmedia, (void*)name);
     }
   }
