@@ -8277,7 +8277,7 @@ create_queue(void* arg)
       }
     }
   }
-  else
+  else if (cups_notifier != NULL)
   {
     // Device URI: using implicitclass backend for IPP network printer
     httpAssembleURI(HTTP_URI_CODING_ALL, device_uri, sizeof(device_uri),
@@ -8285,6 +8285,15 @@ create_queue(void* arg)
     if (strlen(device_uri) > HTTP_MAX_URI-1)
       device_uri[HTTP_MAX_URI-1] = '\0';
     debug_printf("Print queue %s is for an IPP network printer, using implicitclass backend for the printer: %s\n",
+		 p->queue_name, device_uri);
+  }
+  else
+  {
+    // Without D-Bus notifications from CUPS nobody tells the implicitclass
+    // backend where to send a job, so use the printer's URI directly
+    strncpy(device_uri, p->uri, sizeof(device_uri) - 1);
+    device_uri[sizeof(device_uri) - 1] = '\0';
+    debug_printf("Print queue %s: we do not get notifications from CUPS, using direct device URI %s\n",
 		 p->queue_name, device_uri);
   }
 
