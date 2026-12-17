@@ -7659,7 +7659,8 @@ create_queue(void* arg)
   const char    *customval;
   const char    *val = NULL;
   cups_dest_t   *dest = NULL;
-  int           is_shared;
+  int           is_shared,
+                is_ours;
   cups_array_t  *conflicts = NULL;
   ipp_t         *printer_attributes = NULL;
   cups_array_t  *sizes=NULL;
@@ -7827,8 +7828,16 @@ create_queue(void* arg)
     is_shared = val && (!strcasecmp (val, "yes") ||
 			!strcasecmp (val, "on") ||
 			!strcasecmp (val, "true"));
+    // A queue we created ourselves, for example in a previous session, is
+    // already permanent, CUPS never puts our mark on its temporary queues
+    val = cupsGetOption (CUPS_BROWSED_MARK,
+			 dest->num_options,
+			 dest->options);
+    is_ours = val && (!strcasecmp (val, "yes") ||
+		      !strcasecmp (val, "on") ||
+		      !strcasecmp (val, "true"));
     cupsFreeDests(1, dest);
-    if (!is_shared)
+    if (!is_shared && !is_ours)
     {
       debug_printf("Our new queue overwrites the possibly temporary CUPS queue %s, so we need to assure the queue gets permanent.\n",
 		   p->queue_name);
