@@ -10233,22 +10233,22 @@ examine_discovered_printer_record(const char *host,
     }
     if (p->port == 0)
       p->port = port;
-    if (p->service_name[0] == '\0' && service_name)
+    if (p->service_name && p->service_name[0] == '\0' && service_name)
     {
       free (p->service_name);
       p->service_name = strdup(service_name);
     }
-    if (p->resource[0] == '\0')
+    if (p->resource && p->resource[0] == '\0')
     {
       free (p->resource);
       p->resource = strdup(resource);
     }
-    if (p->type[0] == '\0')
+    if (p->type && p->type[0] == '\0')
     {
       free (p->type);
       p->type = strdup(type);
     }
-    if (p->domain[0] == '\0')
+    if (p->domain && p->domain[0] == '\0')
     {
       free (p->domain);
       p->domain = strdup(domain);
