@@ -1193,6 +1193,71 @@ http_connect_local (void)
 }
 
 
+//
+// Poll the IPP attributes of a remote printer.
+//
+// cfGetPrinterAttributes() opens its own connection without a read
+// timeout, so libcups waits 60 seconds per attempt (and it tries up
+// to three times), often while we hold the global lock.  Open the
+// connection here and bound every read by HttpRemoteTimeout so that a
+// slow or malicious IPP server cannot stall cups-browsed.
+//
+
+static ipp_t *
+get_remote_printer_attributes(const char *raw_uri,
+			      const char * const pattrs[],
+			      int pattrs_size,
+			      const char * const req_attrs[],
+			      int req_attrs_size,
+			      int debug)
+{
+  char *uri;
+  char scheme[32], userpass[256], host[1024], resource[1024];
+  int port;
+  http_t *http;
+  ipp_t *response;
+
+  cf_get_printer_attributes_log[0] = '\0';
+
+  // Convert DNS-SD-service-name-based URIs to host-name-based URIs
+  if ((uri = cfResolveURI(raw_uri)) == NULL)
+  {
+    debug_printf("Cannot resolve printer URI %s\n", raw_uri);
+    return (NULL);
+  }
+
+  if (httpSeparateURI(HTTP_URI_CODING_ALL, uri, scheme, sizeof(scheme),
+		      userpass, sizeof(userpass), host, sizeof(host), &port,
+		      resource, sizeof(resource)) < HTTP_URI_STATUS_OK)
+  {
+    debug_printf("Cannot parse printer URI %s\n", uri);
+    free(uri);
+    return (NULL);
+  }
+
+  if ((http = httpConnectEncryptShortTimeout(host, port,
+					     (!strcmp(scheme, "ipps") ?
+					      HTTP_ENCRYPTION_ALWAYS :
+					      HTTP_ENCRYPTION_IF_REQUESTED)))
+      == NULL)
+  {
+    debug_printf("Cannot connect to printer with URI %s\n", uri);
+    free(uri);
+    return (NULL);
+  }
+
+  httpSetTimeout(http, HttpRemoteTimeout, http_timeout_cb, NULL);
+
+  response = cfGetPrinterAttributes2(http, uri, pattrs, pattrs_size,
+				     req_attrs, req_attrs_size, debug);
+
+  httpClose(http);
+  free(uri);
+
+  return (response);
+}
+
+
 static void
 pwg_ppdize_name(const char *ipp,      // I - IPP keyword
                 char       *name,     // I - Name buffer
@@ -6075,9 +6140,10 @@ on_job_state (CupsNotifier *object,
 	  // Check whether the printer is idle, processing, or disabled
 	  debug_printf("HTTP connection to %s:%d established.\n", p->host,
 		       p->port);
-	  response = cfGetPrinterAttributes(p->uri, pattrs,
-					    sizeof(pattrs) / sizeof(pattrs[0]),
-					    NULL, 0, 0);
+	  response = get_remote_printer_attributes(p->uri, pattrs,
+						   sizeof(pattrs) /
+						   sizeof(pattrs[0]),
+						   NULL, 0, 0);
 	  debug_log_out(cf_get_printer_attributes_log);
 	  if (response != NULL)
 	  {
@@ -6153,6 +6219,8 @@ on_job_state (CupsNotifier *object,
 			     HTTP_ENCRYPTION_IF_REQUESTED);
 			if (http_printer)
 			{
+			  httpSetTimeout(http_printer, HttpRemoteTimeout,
+					 http_timeout_cb, NULL);
 			  num_jobs = get_number_of_jobs(http_printer, p->uri, 0,
 							CUPS_WHICHJOBS_ACTIVE);
 			  if (num_jobs >= 0 && num_jobs < min_jobs)
@@ -7141,7 +7209,7 @@ create_remote_printer_entry (const char *queue_name,
     p->netprinter = 0;
     if (p->uri[0] != '\0')
     {
-      p->prattrs = cfGetPrinterAttributes(p->uri, NULL, 0, NULL, 0, 1);
+      p->prattrs = get_remote_printer_attributes(p->uri, NULL, 0, NULL, 0, 1);
       debug_log_out(cf_get_printer_attributes_log);
       if (p->prattrs == NULL)
       {
@@ -7219,7 +7287,7 @@ create_remote_printer_entry (const char *queue_name,
 
     p->slave_of = NULL;
     p->netprinter = 1;
-    p->prattrs = cfGetPrinterAttributes(p->uri, NULL, 0, NULL, 0, 1);
+    p->prattrs = get_remote_printer_attributes(p->uri, NULL, 0, NULL, 0, 1);
     debug_log_out(cf_get_printer_attributes_log);
     if (p->prattrs == NULL)
     {
@@ -7947,7 +8015,7 @@ create_queue(void* arg)
   {
     if (p->prattrs == NULL)
     {
-      p->prattrs = cfGetPrinterAttributes(p->uri, NULL, 0, NULL, 0, 1);
+      p->prattrs = get_remote_printer_attributes(p->uri, NULL, 0, NULL, 0, 1);
       debug_log_out(cf_get_printer_attributes_log);
     }
     if (p->prattrs == NULL)
@@ -8152,7 +8220,7 @@ create_queue(void* arg)
       // Generating the ppd file for the remote cups queue
       if (p->prattrs == NULL)
       {
-	p->prattrs = cfGetPrinterAttributes(p->uri, NULL, 0, NULL, 0, 1);
+	p->prattrs = get_remote_printer_attributes(p->uri, NULL, 0, NULL, 0, 1);
 	debug_log_out(cf_get_printer_attributes_log);
       }
       if (p->prattrs == NULL)
