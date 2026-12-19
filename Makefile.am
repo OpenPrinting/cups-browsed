@@ -134,7 +134,13 @@ if RCLINKS
 	$(INSTALL) -d -m 755 $(DESTDIR)$(INITDIR)/rc0.d; \
 	$(LN_S) -f ../init.d/cups-browsed $(DESTDIR)$(INITDIR)/rc0.d/K$(RCSTOP)cups-browsed;
 endif
+# Without cfFilterRunAsUser() implicitclass cannot run its filters as
+# the CUPS user, so let cupsd run it as that user instead of root
+if HAVE_CFFILTERRUNASUSER
+	chmod 700 $(DESTDIR)/$(pkgbackenddir)/implicitclass
+else
 	chmod 755 $(DESTDIR)/$(pkgbackenddir)/implicitclass
+endif
 
 uninstall-hook:
 if RCLINKS

@@ -27,7 +27,11 @@
 #include <stdio.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <grp.h>
+#include <pwd.h>
 #include <signal.h>
+#include <strings.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <ppd/ppd-filter.h>
@@ -50,6 +54,10 @@ static int		job_canceled = 0; // Set to 1 on SIGTERM
 //
 
 static void		sigterm_handler(int sig);
+#ifdef HAVE_CFFILTERRUNASUSER
+static int		backend_runs_as_root(const char *backend);
+static int		get_cups_user(uid_t *user, gid_t *group);
+#endif // HAVE_CFFILTERRUNASUSER
 
 
 //
@@ -233,12 +241,28 @@ main(int  argc,				// I - Number of command-line args
       cf_filter_external_t ipp_backend_params;
       cf_filter_filter_in_chain_t universal_in_chain,
 	                          ipp_in_chain;
+#ifdef HAVE_CFFILTERRUNASUSER
+      cf_filter_run_as_user_t universal_as_user,
+				ipp_as_user;
+      uid_t user = 0;
+      gid_t group = 0;
+#endif // HAVE_CFFILTERRUNASUSER
       cups_array_t *filter_chain;
       int retval;
 
       fprintf(stderr,
 	      "DEBUG: Received destination host name from cups-browsed: printer-uri %s\n",
 	      ptr1);
+
+#ifdef HAVE_CFFILTERRUNASUSER
+      // Like cupsd, never run the filters as root
+      if (get_cups_user(&user, &group) < 0 && getuid() == 0)
+      {
+	fprintf(stderr,
+		"ERROR: Unable to determine the user to run the filters as.\n");
+	return (CUPS_BACKEND_FAILED);
+      }
+#endif // HAVE_CFFILTERRUNASUSER
 
       // Parse the command line options and prepare them for the new print
       // job
@@ -365,6 +389,26 @@ main(int  argc,				// I - Number of command-line args
       ipp_in_chain.parameters = &ipp_backend_params;
       ipp_in_chain.name = "Backend";
 
+#ifdef HAVE_CFFILTERRUNASUSER
+      // Run the filters and the backend as cupsd would: filters as the
+      // CUPS user, the backend as root only if its permissions say so
+      universal_as_user.function = universal_in_chain.function;
+      universal_as_user.parameters = universal_in_chain.parameters;
+      universal_as_user.root = 0;
+      universal_as_user.user = user;
+      universal_as_user.group = group;
+      universal_in_chain.function = cfFilterRunAsUser;
+      universal_in_chain.parameters = &universal_as_user;
+
+      ipp_as_user.function = ipp_in_chain.function;
+      ipp_as_user.parameters = ipp_in_chain.parameters;
+      ipp_as_user.root = backend_runs_as_root("ipp");
+      ipp_as_user.user = user;
+      ipp_as_user.group = group;
+      ipp_in_chain.function = cfFilterRunAsUser;
+      ipp_in_chain.parameters = &ipp_as_user;
+#endif // HAVE_CFFILTERRUNASUSER
+
       filter_chain = cupsArrayNew(NULL, NULL);
       cupsArrayAdd(filter_chain, &universal_in_chain);
       cupsArrayAdd(filter_chain, &ipp_in_chain);
@@ -444,3 +488,107 @@ sigterm_handler(int sig)		// I - Signal number (unused)
   else
     job_canceled = 1;
 }
+
+
+#ifdef HAVE_CFFILTERRUNASUSER
+//
+// 'backend_runs_as_root()' - Check whether cupsd would run the given
+//                            backend as root: only if it is not
+//                            writable by group or others and not
+//                            executable by others.
+//
+
+static int				// O - 1 if root, 0 otherwise
+backend_runs_as_root(const char *backend) // I - Backend name
+{
+  const char	*serverbin;		// CUPS_SERVERBIN directory
+  char		filename[1024];		// Backend executable
+  struct stat	info;			// Backend file information
+
+
+  if ((serverbin = getenv("CUPS_SERVERBIN")) == NULL)
+    serverbin = CUPS_SERVERBIN;
+  snprintf(filename, sizeof(filename), "%s/backend/%s", serverbin, backend);
+
+  if (stat(filename, &info))
+    return (0);
+
+  return (!(info.st_mode & (S_IWGRP | S_IWOTH | S_IXOTH)));
+}
+
+
+//
+// 'get_cups_user()' - Get the user and group which cupsd runs filters
+//                     as, from the "User" and "Group" directives of
+//                     cups-files.conf, "lp" by default.
+//
+
+static int				// O - 0 on success, -1 on error
+get_cups_user(uid_t *user,		// O - User ID
+	      gid_t *group)		// O - Group ID
+{
+  const char	*serverroot;		// CUPS_SERVERROOT directory
+  char		filename[1024],		// cups-files.conf
+		line[1024],		// Line from cups-files.conf
+		*value,			// Value of the directive
+		username[256] = "lp",	// User name or ID
+		groupname[256] = "lp";	// Group name or ID
+  int		linenum = 0;		// Line number in cups-files.conf
+  cups_file_t	*fp;			// cups-files.conf
+  struct passwd	*pw;			// User information
+  struct group	*gr;			// Group information
+
+
+  if ((serverroot = getenv("CUPS_SERVERROOT")) == NULL)
+    serverroot = CUPS_SERVERROOT;
+  snprintf(filename, sizeof(filename), "%s/cups-files.conf", serverroot);
+
+  if ((fp = cupsFileOpen(filename, "r")) != NULL)
+  {
+    while (cupsFileGetConf(fp, line, sizeof(line), &value, &linenum))
+    {
+      if (!value)
+	continue;
+      if (!strcasecmp(line, "User"))
+	snprintf(username, sizeof(username), "%s", value);
+      else if (!strcasecmp(line, "Group"))
+	snprintf(groupname, sizeof(groupname), "%s", value);
+    }
+    cupsFileClose(fp);
+  }
+
+  if (isdigit(username[0] & 255))
+    *user = (uid_t)strtoul(username, NULL, 10);
+  else if ((pw = getpwnam(username)) != NULL)
+    *user = pw->pw_uid;
+  else
+  {
+    fprintf(stderr, "DEBUG: Unknown User \"%s\" in %s.\n", username,
+	    filename);
+    return (-1);
+  }
+
+  if (*user == 0)
+  {
+    fprintf(stderr, "DEBUG: Will not use User %s (UID=0) from %s.\n",
+	    username, filename);
+    return (-1);
+  }
+
+  if (isdigit(groupname[0] & 255))
+    *group = (gid_t)strtoul(groupname, NULL, 10);
+  else if ((gr = getgrnam(groupname)) != NULL)
+    *group = gr->gr_gid;
+  else
+  {
+    fprintf(stderr, "DEBUG: Unknown Group \"%s\" in %s.\n", groupname,
+	    filename);
+    return (-1);
+  }
+
+  fprintf(stderr, "DEBUG: Filters run as user %s (%d), group %s (%d).\n",
+	  username, (int)*user, groupname, (int)*group);
+
+  return (0);
+}
+#endif // HAVE_CFFILTERRUNASUSER
