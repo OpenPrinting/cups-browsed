@@ -165,6 +165,11 @@ AC_SUBST(CUPS_DEFAULT_DOMAINSOCKET)
 # Check for libcupsfilters
 # ========================
 PKG_CHECK_MODULES([LIBCUPSFILTERS], [libcupsfilters])
+SAVELIBS="$LIBS"
+LIBS="$LIBCUPSFILTERS_LIBS $LIBS"
+AC_CHECK_FUNCS([cfFilterRunAsUser])
+LIBS="$SAVELIBS"
+AM_CONDITIONAL([HAVE_CFFILTERRUNASUSER], [test "x$ac_cv_func_cfFilterRunAsUser" = xyes])
 
 # ================
 # Check for libppd
