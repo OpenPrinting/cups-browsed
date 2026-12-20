@@ -10401,7 +10401,8 @@ allowed (struct sockaddr *srcaddr)
 	    switch (srcaddr->sa_family)
 	    {
 	      case AF_INET:
-		  if (((struct sockaddr_in *) srcaddr)->sin_addr.s_addr ==
+		  if (allow->addr.ipv4.sin_family == AF_INET &&
+		      ((struct sockaddr_in *) srcaddr)->sin_addr.s_addr ==
 		      allow->addr.ipv4.sin_addr.s_addr)
 		  {
 		    server_allowed = (sense == ALLOW_ALLOW ? TRUE : FALSE);
@@ -10410,7 +10411,8 @@ allowed (struct sockaddr *srcaddr)
 		  break;
 
 	      case AF_INET6:
-		  if (!memcmp (&((struct sockaddr_in6 *) srcaddr)->sin6_addr,
+		  if (allow->addr.ipv6.sin6_family == AF_INET6 &&
+		      !memcmp (&((struct sockaddr_in6 *) srcaddr)->sin6_addr,
 			       &allow->addr.ipv6.sin6_addr,
 			       sizeof (allow->addr.ipv6.sin6_addr)))
 		  {
@@ -10427,7 +10429,8 @@ allowed (struct sockaddr *srcaddr)
 	    struct sockaddr_in6 *src6addr;
 
 	    case AF_INET:
-	        if ((((struct sockaddr_in *) srcaddr)->sin_addr.s_addr &
+	        if (allow->addr.ipv4.sin_family == AF_INET &&
+		    (((struct sockaddr_in *) srcaddr)->sin_addr.s_addr &
 		     allow->mask.ipv4.sin_addr.s_addr) ==
 		    allow->addr.ipv4.sin_addr.s_addr)
 		{
@@ -10438,7 +10441,8 @@ allowed (struct sockaddr *srcaddr)
 
 	    case AF_INET6:
 	        src6addr = (struct sockaddr_in6 *) srcaddr;
-		if (((src6addr->sin6_addr.s6_addr[0] &
+		if (allow->addr.ipv6.sin6_family == AF_INET6 &&
+		    ((src6addr->sin6_addr.s6_addr[0] &
 		      allow->mask.ipv6.sin6_addr.s6_addr[0]) ==
 		     allow->addr.ipv6.sin6_addr.s6_addr[0]) &&
 		    ((src6addr->sin6_addr.s6_addr[1] &
@@ -11933,6 +11937,7 @@ read_browseallow_value (const char *value, allow_sense_t sense)
 
     free (s);
     allow->type = ALLOW_NET;
+    allow->addr.ipv4.sin_family = AF_INET;
     allow->addr.ipv4.sin_addr.s_addr = addr.s_addr;
 
     p++;
@@ -11961,6 +11966,7 @@ read_browseallow_value (const char *value, allow_sense_t sense)
   else if (inet_aton (value, &addr))
   {
     allow->type = ALLOW_IP;
+    allow->addr.ipv4.sin_family = AF_INET;
     allow->addr.ipv4.sin_addr.s_addr = addr.s_addr;
   }
   else
