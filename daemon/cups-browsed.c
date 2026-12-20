@@ -10620,8 +10620,8 @@ resolve_callback(void* arg)
     if (IPBasedDeviceURIs != IP_BASED_URIS_NO ||
 	(!browseallow_all && cupsArrayCount(browseallow) > 0))
     {
-      struct sockaddr saddr;
-      struct sockaddr *addr = &saddr;
+      struct sockaddr_storage saddr = {0};
+      struct sockaddr *addr = (struct sockaddr *)&saddr;
       char *addrstr;
       int addrlen;
       int addrfound = 0;
