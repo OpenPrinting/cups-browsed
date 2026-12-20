@@ -8614,10 +8614,21 @@ create_queue(void* arg)
 				  num_options, &options);
 
   // Description (only if the remote server actually provides a description
-  // string)
+  // string). Strip ASCII control characters (e.g. CR/LF) to prevent
+  // /etc/printcap injection while preserving readable text.
   if (p->info && p->info[0])
-    num_options = cupsAddOption("printer-info", p->info,
-				num_options, &options);
+  {
+    char *clean_info = strdup(p->info);
+    if (clean_info)
+    {
+      for (char *c = clean_info; *c; c++)
+	if ((unsigned char)*c < 0x20 || (unsigned char)*c == 0x7f)
+	  *c = ' ';
+      num_options = cupsAddOption("printer-info", clean_info,
+				  num_options, &options);
+      free(clean_info);
+    }
+  }
 
   // Encode option list into IPP attributes
   cupsEncodeOptions2(request, num_options, options, IPP_TAG_OPERATION);
