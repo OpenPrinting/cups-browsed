@@ -2518,15 +2518,17 @@ get_colormodel(ipp_t *printer_attributes)
 				  (cups_acopy_func_t)strdup,
 				  (cups_afree_func_t)free)) == NULL)
     return (NULL);
-  if ((attr = ippFindAttribute(printer_attributes, "urf-supported",
+  // Same order as in ppdCreatePPDFromIPP2(), so that we get the choices
+  // which are in the PPD file
+  if ((attr = ippFindAttribute(printer_attributes,
+			       "print-color-mode-supported",
 			       IPP_TAG_KEYWORD)) == NULL)
-    if ((attr = ippFindAttribute(printer_attributes,
-				 "pwg-raster-document-type-supported",
+    if ((attr = ippFindAttribute(printer_attributes, "output-mode-supported",
 				 IPP_TAG_KEYWORD)) == NULL)
-      if ((attr = ippFindAttribute(printer_attributes,
-				   "print-color-mode-supported",
+      if ((attr = ippFindAttribute(printer_attributes, "urf-supported",
 				   IPP_TAG_KEYWORD)) == NULL)
-        attr = ippFindAttribute(printer_attributes, "output-mode-supported",
+        attr = ippFindAttribute(printer_attributes,
+				"pwg-raster-document-type-supported",
 				IPP_TAG_KEYWORD);
 
   if (attr && ippGetCount(attr) > 0)
@@ -2534,17 +2536,21 @@ get_colormodel(ipp_t *printer_attributes)
     for (i = 0, count = ippGetCount(attr); i < count; i ++)
     {
       keyword = ippGetString(attr, i, NULL);
-      if (!have_bi_level && (!strcasecmp(keyword, "black_1") ||
-			     !strcmp(keyword, "bi-level") ||
-			     !strcmp(keyword, "process-bi-level")))
+      if (!strcmp(keyword, "process-bi-level"))
+        cupsArrayAdd(colormodel, "ProcessFastGray");
+      else if (!strcmp(keyword, "auto-monochrome"))
+        cupsArrayAdd(colormodel, "AutoGray");
+      else if (!strcmp(keyword, "process-monochrome"))
+        cupsArrayAdd(colormodel, "ProcessGray");
+      else if (!have_bi_level && (!strcasecmp(keyword, "black_1") ||
+				  !strcmp(keyword, "bi-level")))
       {
 	cupsArrayAdd(colormodel, "FastGray");
 	have_bi_level = 1;
       }
       else if (!have_mono && (!strcasecmp(keyword, "sgray_8") ||
 			      !strncmp(keyword, "W8", 2) ||
-			      !strcmp(keyword, "monochrome") ||
-			      !strcmp(keyword, "process-monochrome")))
+			      !strcmp(keyword, "monochrome")))
       {
         have_mono = 1;
         cupsArrayAdd(colormodel, "Gray");
