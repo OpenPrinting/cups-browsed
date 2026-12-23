@@ -43,6 +43,16 @@ clean_up()
 	kill_sent=1
     fi
 
+    if (test "x$ipp_eve_pid3" != "x"); then
+	kill -TERM $ipp_eve_pid3 2>/dev/null
+	kill_sent=1
+    fi
+
+    if (test "x$ipp_eve_pid4" != "x"); then
+	kill -TERM $ipp_eve_pid4 2>/dev/null
+	kill_sent=1
+    fi
+
     if (test "x$cups_browsed" != "x"); then
 	kill -TERM $cups_browsed 2>/dev/null
 	kill_sent=1
@@ -67,6 +77,14 @@ clean_up()
 
     if (test "x$ipp_eve_pid2" != "x"); then
 	kill -KILL $ipp_eve_pid2 2>/dev/null
+    fi
+
+    if (test "x$ipp_eve_pid3" != "x"); then
+	kill -KILL $ipp_eve_pid3 2>/dev/null
+    fi
+
+    if (test "x$ipp_eve_pid4" != "x"); then
+	kill -KILL $ipp_eve_pid4 2>/dev/null
     fi
 
     if (test "x$cups_browsed" != "x"); then
@@ -128,6 +146,17 @@ clean_up()
 	    cat $IPPEVEBASE/log/ippeve2_log
 	    echo ""
 	    echo ""
+	    for i in 3 4; do
+		if test -f $IPPEVEBASE/log/ippeve${i}_log; then
+		    echo "============================"
+		    echo "IPPEVEPRINTER $i LOG"
+		    echo "============================"
+		    echo ""
+		    cat $IPPEVEBASE/log/ippeve${i}_log
+		    echo ""
+		    echo ""
+		fi
+	    done
 	fi
     fi
 
@@ -626,6 +655,7 @@ CacheDir $BASE/cache
 BrowseRemoteProtocols dnssd cups
 CreateIPPPrinterQueues Driverless
 BrowseFilter service $queue_prefix
+Cluster ${queue_prefix}_cluster: $queue_prefix-ippeve-3 $queue_prefix-ippeve-4
 KeepGeneratedQueuesOnShutdown No
 EOF
 
@@ -1064,6 +1094,89 @@ if test $tries -ge $timeout; then
     echo "FAIL: cups-browsed did not remove CUPS queue ${queue_prefix}_ippeve_2 for second test printer!"
     clean_up 1
     exit 1
+fi
+
+#
+# Cluster of two printers: cups-browsed checks the options of each job
+# against the cluster members, so jobs with options which both members
+# support must get printed
+#
+# Only with our own cups-browsed, as the Cluster line is in its config
+#
+
+if test -n "$BASE"; then
+    cluster=${queue_prefix}_cluster
+
+    mkdir -p $IPPEVEBASE/spool/3
+    mkdir -p $IPPEVEBASE/spool/4
+
+    echo "Cluster members $queue_prefix-ippeve-3 and $queue_prefix-ippeve-4"
+
+    nohup ippeveprinter -vvvv -s 10,10 -f "image/pwg-raster,image/urf,application/pdf" -d "$IPPEVEBASE/spool/3" -k "$queue_prefix-ippeve-3" > $IPPEVEBASE/log/ippeve3_log 2>&1 &
+    ipp_eve_pid3=$!
+    nohup ippeveprinter -vvvv -s 10,10 -f "image/pwg-raster,image/urf,application/pdf" -d "$IPPEVEBASE/spool/4" -k "$queue_prefix-ippeve-4" > $IPPEVEBASE/log/ippeve4_log 2>&1 &
+    ipp_eve_pid4=$!
+
+    echo "   ippeveprinter PIDs: $ipp_eve_pid3 $ipp_eve_pid4"
+    echo ""
+
+    tries=1
+    timeout=301
+    while test $tries -lt $timeout; do
+	if $GREP -q "Remote CUPS printers clustered as queue $cluster:" $BASE/log/cups-browsed_debug_log && \
+	   $runcups lpstat -p $cluster 2>/dev/null | $GREP -q idle; then
+	    break
+	fi
+
+	echo "Waiting for cups-browsed to create cluster queue $cluster with both test printers ($tries sec)..."
+	sleep 1
+
+	tries=`expr $tries + 1`
+    done
+
+    echo ""
+    echo "\$ lpstat -v"
+    $runcups lpstat -v
+    echo ""
+
+    if test $tries -ge $timeout; then
+	echo "FAIL: cups-browsed did not create cluster queue $cluster with both test printers!"
+	clean_up 1
+	exit 1
+    fi
+
+    failed=0
+    for option in cupsPrintQuality=High MediaType=PhotographicGlossy; do
+	echo "\$ lp -d $cluster -o $option $sys_datadir/data/$testfile"
+	jobid=`$runcups lp -d $cluster -o $option $sys_datadir/data/$testfile | sed -n 's/^request id is \([^ ]*\) .*/\1/p'`
+	echo ""
+
+	tries=1
+	timeout=121
+	while test $tries -lt $timeout; do
+	    if ! `$runcups lpstat -o 2>/dev/null | $GREP -q "^$jobid "`; then
+		break
+	    fi
+
+	    echo "Waiting for print job $jobid to complete ($tries sec)..."
+	    sleep 1
+
+	    tries=`expr $tries + 1`
+	done
+
+	if test $tries -ge $timeout; then
+	    echo "FAIL: Cluster print job $jobid with option $option did not complete!"
+	    $runcups lpstat -l -o $cluster
+	    $runcups cancel $jobid
+	    failed=1
+	fi
+	echo ""
+    done
+
+    if test $failed = 1; then
+	clean_up 1
+	exit 1
+    fi
 fi
 
 #
