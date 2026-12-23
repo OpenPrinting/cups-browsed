@@ -135,7 +135,7 @@ main(int  argc,				// I - Number of command-line args
     httpAssembleURIf(HTTP_URI_CODING_ALL, uri, sizeof(uri), "ipp", NULL,
 		     "localhost", ippPort(), "/printers/%s", queue_name);
     job_id = argv[1];
-    for (i = 0; i < 120; i++)
+    for (i = 0; i < 120 && !job_canceled; i++)
     {
       // Wait up to 60 sec for cups-browsed to supply the destination host
       // Try reading the option in which cups-browsed has deposited the
@@ -202,6 +202,10 @@ main(int  argc,				// I - Number of command-line args
       // Pause half a second before next attempt
       usleep(500000);
     }
+
+    // Job got canceled while we were waiting for cups-browsed
+    if (job_canceled)
+      return (CUPS_BACKEND_OK);
 
     if (i >= 120)
     {
