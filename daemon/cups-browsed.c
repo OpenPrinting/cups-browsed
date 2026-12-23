@@ -2612,10 +2612,10 @@ get_printquality(ipp_t *printer_attributes)
 				IPP_TAG_ENUM)) != NULL)
   {
     if (ippContainsInteger(quality, IPP_QUALITY_DRAFT))
-      cupsArrayAdd(print_qualities, "3");
+      cupsArrayAdd(print_qualities, "Draft");
     if (ippContainsInteger(quality, IPP_QUALITY_HIGH))
-      cupsArrayAdd(print_qualities, "5");
-    cupsArrayAdd(print_qualities, "4");
+      cupsArrayAdd(print_qualities, "High");
+    cupsArrayAdd(print_qualities, "Normal");
   }
   return (print_qualities);
 }
@@ -3678,8 +3678,7 @@ supports_job_attributes_requested(const gchar *printer,
     debug_printf("The mediatype %s is requested for the job\n", str);
     if (str != NULL)
     {
-      media_type_supported = get_supported_options(p->prattrs,
-						   "media-type-supported");
+      media_type_supported = get_supported_options(p->prattrs, "MediaType");
       if (!cupsArrayFind(media_type_supported, (void *)str) &&
 	  strcasecmp(str, AUTO_OPTION))
       {
@@ -3876,15 +3875,13 @@ supports_job_attributes_requested(const gchar *printer,
     print_qualities = get_supported_options(p->prattrs, "cupsPrintQuality");
     str = ippGetString(attr, 0, NULL);
     debug_printf("%s\n", str);
+    if (str && !strcmp(str, "High"))
+      *print_quality = 5;
+    else if (str && !strcmp(str, "Draft"))
+      *print_quality = 3;
     if (str && !cupsArrayFind(print_qualities, (void*)str))
     {
-      debug_printf("In\n");
-      if(!strcmp(str, "5"))
-        *print_quality = 5;
-      else if (!strcmp(str, "3"))
-        *print_quality = 3;
-      debug_printf("Printer doesn't support %s print quality\n",
-		   !strcmp(str, "5") ? "HIGH": "DRAFT");
+      debug_printf("Printer doesn't support %s print quality\n", str);
       ret = 0;
       goto cleanup;
     }
