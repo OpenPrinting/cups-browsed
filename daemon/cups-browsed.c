@@ -7568,6 +7568,8 @@ remove_printer_entry(remote_printer_t *p)
     return;
   }
 
+  cupsArraySave(remote_printers);
+
   if (!p->slave_of)
   {
     // Check whether this queue has a slave from another server and
@@ -7607,6 +7609,8 @@ remove_printer_entry(remote_printer_t *p)
   else
     debug_printf("Printer %s (Host: %s, Port: %d, URI: %s) disappeared and no slave available (or it is a slave of another printer), removing entry.\n",
 		 p->queue_name, p->host, p->port, p->uri);
+
+  cupsArrayRestore(remote_printers);
 
   // Schedule entry and its CUPS queue for removal
   if (p->status != STATUS_TO_BE_RELEASED)
