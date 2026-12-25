@@ -6516,7 +6516,11 @@ on_printer_deleted (CupsNotifier *object,
     return;
   }
 
-  if (is_created_by_cups_browsed(printer))
+  pthread_rwlock_rdlock(&lock);
+  int created = is_created_by_cups_browsed(printer);
+  pthread_rwlock_unlock(&lock);
+
+  if (created)
   {
     // Get available CUPS queues to check whether the queue did not
     // already get re-created
@@ -6560,6 +6564,7 @@ on_printer_deleted (CupsNotifier *object,
       }
     }
     // Schedule for immediate creation of the CUPS queue
+    pthread_rwlock_wrlock(&lock);
     p = printer_record(printer);
     if (p && p->status != STATUS_DISAPPEARED &&
 	p->status != STATUS_UNCONFIRMED &&
@@ -6570,6 +6575,7 @@ on_printer_deleted (CupsNotifier *object,
       if (in_shutdown == 0)
 	recheck_timer();
     }
+    pthread_rwlock_unlock(&lock);
   }
 }
 
