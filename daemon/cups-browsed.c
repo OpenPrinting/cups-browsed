@@ -3285,7 +3285,14 @@ get_cluster_default_attributes(ipp_t** merged_attributes,
       }
     }
   }
-  
+
+  if (!def_printer)
+  {
+    debug_printf("No active member printer found for cluster %s\n",
+		 cluster_name);
+    return;
+  }
+
   debug_printf("Selecting printer (%s) as the default for the cluster %s\n",
 	       def_printer->uri, cluster_name);
   debug_printf("Default Attributes of the cluster %s are : \n", cluster_name);
