@@ -7749,12 +7749,12 @@ create_queue(void* arg)
       break;
   }
 
-  pthread_rwlock_unlock(&lock);
-
-  if (!p || (p && p->status!=STATUS_TO_BE_CREATED))
+  if (!p || p->status != STATUS_TO_BE_CREATED)
+  {
+    pthread_rwlock_unlock(&lock);
+    free(a);
     return;
-
-  pthread_rwlock_wrlock(&lock);
+  }
 
   debug_printf("create_queue(): Creating a print queue: Name: %s; URI: %s\n", a->queue, a->uri);
 
