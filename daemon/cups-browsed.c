@@ -5883,10 +5883,14 @@ on_printer_state_changed (CupsNotifier *object,
     buf[ptr - text] = '\0';
     debug_printf("[CUPS Notification] Default printer changed from %s to %s.\n",
 		 default_printer, buf);
-    if (is_created_by_cups_browsed(default_printer))
+    pthread_rwlock_rdlock(&lock);
+    int def_created = is_created_by_cups_browsed(default_printer);
+    int buf_created = is_created_by_cups_browsed(buf);
+    pthread_rwlock_unlock(&lock);
+    if (def_created)
     {
       // Previous default printer created by cups-browsed
-      if (!is_created_by_cups_browsed(buf))
+      if (!buf_created)
       {
 	// New default printer local
 	// Removed backed-up local default printer as we do not have a
@@ -5898,7 +5902,7 @@ on_printer_state_changed (CupsNotifier *object,
     else
     {
       // Previous default printer local
-      if (is_created_by_cups_browsed(buf))
+      if (buf_created)
       {
 	// New default printer created by cups-browsed
 	// Back up the local default printer to be able to return to it
@@ -6080,6 +6084,7 @@ on_job_state (CupsNotifier *object,
 		   printer);
       return;
     }
+    pthread_rwlock_wrlock(&lock);
     q = printer_record(printer);
     // If we hit a slave and not the master, switch to the master
     if (q && q->slave_of)
@@ -6289,6 +6294,7 @@ on_job_state (CupsNotifier *object,
 				    (cups_afree_func_t)free)) == NULL)
       {
 	debug_printf("Could Not allocate memory for cups Array \n");
+	pthread_rwlock_unlock(&lock);
 	httpClose(http);
 	return;
       }
@@ -6488,6 +6494,7 @@ on_job_state (CupsNotifier *object,
 		     cupsLastErrorString());
       }
     }
+    pthread_rwlock_unlock(&lock);
     httpClose(http);
   }
 }
