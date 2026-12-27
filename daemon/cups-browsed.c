@@ -8103,7 +8103,7 @@ create_queue(void* arg)
 	    duplex = 1;
         }
       }
-      default_pagesize = (char *)malloc(sizeof(char)*32);
+      default_pagesize = (char *)malloc(sizeof(char)*41);
       debug_printf("Generated Merged Attributes for local queue %s\n",
 		   p->queue_name);
       conflicts = generate_cluster_conflicts(p->queue_name,
@@ -8299,7 +8299,7 @@ create_queue(void* arg)
 	      duplex = 1;
 	  }
 	}
-	default_pagesize = (char *)malloc(sizeof(char)*32);
+	default_pagesize = (char *)malloc(sizeof(char)*41);
 	debug_printf("Generated Merged Attributes for local queue %s\n",
 		     p->queue_name);
 	conflicts = generate_cluster_conflicts(p->queue_name,
