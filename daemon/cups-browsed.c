@@ -2076,6 +2076,11 @@ add_jobpresets_attribute(char* cluster_name,
   for (p = (remote_printer_t *)cupsArrayFirst(remote_printers);
        p; p = (remote_printer_t *)cupsArrayNext(remote_printers))
   {
+    if (strcmp(cluster_name, p->queue_name))
+      continue;
+    if (p->status == STATUS_DISAPPEARED || p->status == STATUS_UNCONFIRMED ||
+	p->status == STATUS_TO_BE_RELEASED)
+      continue;
     if ((attr = ippFindAttribute(p->prattrs, "job-presets-supported",
 				 IPP_TAG_BEGIN_COLLECTION)) != NULL)
     {
@@ -2089,7 +2094,8 @@ add_jobpresets_attribute(char* cluster_name,
         if (!cupsArrayFind(added_presets, (void *)preset_name))
 	{
           cupsArrayAdd(added_presets, (void *)preset_name);
-          ippSetCollection(*merged_attributes, &preset_attribute, i, preset);
+          ippSetCollection(*merged_attributes, &preset_attribute, preset_no,
+			   preset);
           preset_no++;
         }
 	else
