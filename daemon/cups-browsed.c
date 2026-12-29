@@ -3593,7 +3593,7 @@ supports_job_attributes_requested(const gchar *printer,
 		   "localhost", 0, "/printers/%s", printer);
 
   // Getting the resource
-  resource = uri + (strlen(uri) - strlen(printer) - 10);
+  resource = strstr(uri, "/printers/");
 
   http = http_connect_local();
   if (http == NULL)
