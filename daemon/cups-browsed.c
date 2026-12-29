@@ -10249,7 +10249,7 @@ examine_discovered_printer_record(const char *host,
       // - prattrs
       // - options
       // - nickname
-      free(p->prattrs);
+      ippDelete(p->prattrs);
       cupsFreeOptions(p->num_options, p->options);
       free(p->nickname);
 
