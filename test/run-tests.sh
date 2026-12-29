@@ -401,7 +401,9 @@ if test -n "$BASE"; then
 
     ln -s $sys_serverbin/backend/dnssd $BASE/bin/backend
     ln -s $sys_serverbin/backend/http $BASE/bin/backend
-    ln -s $sys_serverbin/backend/ipp $BASE/bin/backend
+    # CUPS installs this backend so that only root can run it
+    cp $sys_serverbin/backend/ipp $BASE/bin/backend
+    chmod 755 $BASE/bin/backend/ipp
     ln -s ipp $BASE/bin/backend/ipps
     ln -s $sys_serverbin/backend/lpd $BASE/bin/backend
     ln -s $sys_serverbin/backend/mdns $BASE/bin/backend
