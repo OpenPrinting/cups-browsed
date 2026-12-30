@@ -548,6 +548,7 @@ pthread_rwlock_t loglock = PTHREAD_RWLOCK_INITIALIZER;
 pthread_rwlock_t resolvelock = PTHREAD_RWLOCK_INITIALIZER;
 pthread_rwlock_t netiflock = PTHREAD_RWLOCK_INITIALIZER;
 pthread_rwlock_t update_lock = PTHREAD_RWLOCK_INITIALIZER;
+static void recheck_timer_locked(void);
 
 
 static void recheck_timer (void);
@@ -6589,7 +6590,7 @@ on_printer_deleted (CupsNotifier *object,
       p->status = STATUS_TO_BE_CREATED;
       p->timeout = time(NULL) + TIMEOUT_IMMEDIATELY;
       if (in_shutdown == 0)
-	recheck_timer();
+	recheck_timer_locked();
     }
     pthread_rwlock_unlock(&lock);
   }
@@ -6895,7 +6896,7 @@ on_printer_modified (CupsNotifier *object,
       }
       cupsArrayDelete(to_be_renamed);
       if (in_shutdown == 0)
-	recheck_timer();
+	recheck_timer_locked();
     }
     else if (queue_overwritten(p) == 2)
     {
@@ -9254,7 +9255,7 @@ update_cups_queues(gpointer unused)
 
 
 static void
-recheck_timer(void)
+recheck_timer_locked(void)
 {
   remote_printer_t *p;
   time_t timeout = (time_t) -1;
@@ -9294,6 +9295,14 @@ recheck_timer(void)
     debug_printf("listening\n");
     queues_timer_id = 0;
   }
+}
+
+static void
+recheck_timer(void)
+{
+  pthread_rwlock_rdlock(&lock);
+  recheck_timer_locked();
+  pthread_rwlock_unlock(&lock);
 }
 
 
