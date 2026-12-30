@@ -478,6 +478,7 @@ static gboolean inhibit_local_printers_update = FALSE;
 static CupsNotifier *cups_notifier = NULL;
 
 static GMainLoop *gmainloop = NULL;
+static GMainContext *gmaincontext = NULL;
 #ifdef HAVE_AVAHI
 static AvahiGLibPoll *glib_poll = NULL;
 static AvahiClient *client = NULL;
@@ -551,8 +552,8 @@ static char *DefaultOptions = NULL;
 static int update_cups_queues_max_per_call = 10;
 static int pause_between_cups_queue_updates = 1;
 static remote_printer_t *deleted_master = NULL;
-static int terminating = 0; // received SIGTERM, ignore callbacks,
-                            // break loops
+static volatile sig_atomic_t terminating = 0; // received SIGTERM, ignore
+                                              // callbacks, break loops
 static int in_shutdown = 0;
 static int cups_answers = 0; // On shutdown: local CUPS answers requests
 static int autoshutdown = 0;
@@ -12162,29 +12163,21 @@ browse_poll (gpointer data)
 static void
 sigterm_handler(int sig)
 {
-  (void)sig;    // remove compiler warnings...
-
+  // Do not log or quit the main loop here, both take locks which the
+  // interrupted code could already hold
   if (terminating)
-  {
-    debug_printf("Caught signal %d while already terminating.\n", sig);
     return;
-  }
-  terminating = 1; // ignore any further callbacks and break loops
-  // Flag that we should stop and return...
-  g_main_loop_quit(gmainloop);
-  g_main_context_wakeup(NULL);
-  debug_printf("Caught signal %d, shutting down ...\n", sig);
+  terminating = sig; // ignore any further callbacks and break loops
+  g_main_context_wakeup(gmaincontext);
 }
 
 
-static void
-sigusr1_handler(int sig)
+static gboolean
+sigusr1_handler(gpointer data)
 {
-  (void)sig;    // remove compiler warnings...
-
   // Turn off auto shutdown mode...
   autoshutdown = 0;
-  debug_printf("Caught signal %d, switching to permanent mode ...\n", sig);
+  debug_printf("Caught signal %d, switching to permanent mode ...\n", SIGUSR1);
   // If there is still an active auto shutdown timer, kill it
   if (autoshutdown_exec_id)
   {
@@ -12192,17 +12185,17 @@ sigusr1_handler(int sig)
     g_source_remove(autoshutdown_exec_id);
     autoshutdown_exec_id = 0;
   }
+
+  return (TRUE);
 }
 
 
-static void
-sigusr2_handler(int sig)
+static gboolean
+sigusr2_handler(gpointer data)
 {
-  (void)sig;    // remove compiler warnings...
-
   // Turn on auto shutdown mode...
   autoshutdown = 1;
-  debug_printf("Caught signal %d, switching to auto shutdown mode ...\n", sig);
+  debug_printf("Caught signal %d, switching to auto shutdown mode ...\n", SIGUSR2);
   // If there are no printers or no jobs schedule the shutdown in
   // autoshutdown_timeout seconds
   if (!autoshutdown_exec_id &&
@@ -12214,6 +12207,8 @@ sigusr2_handler(int sig)
       g_timeout_add_seconds (autoshutdown_timeout, autoshutdown_execute,
              NULL);
   }
+
+  return (TRUE);
 }
 
 
@@ -14149,11 +14144,10 @@ main(int argc, char*argv[])
   // the CUPS queues which we have created
   // Use SIGUSR1 and SIGUSR2 to turn off and turn on auto shutdown mode
   // resp.
+  gmaincontext = g_main_context_default();
 #ifdef HAVE_SIGSET // Use System V signals over POSIX to avoid bugs
   sigset(SIGTERM, sigterm_handler);
   sigset(SIGINT, sigterm_handler);
-  sigset(SIGUSR1, sigusr1_handler);
-  sigset(SIGUSR2, sigusr2_handler);
   debug_printf("Using signal handler SIGSET\n");
 #elif defined(HAVE_SIGACTION)
   struct sigaction action; // Actions for POSIX signals
@@ -14166,22 +14160,14 @@ main(int argc, char*argv[])
   sigaddset(&action.sa_mask, SIGINT);
   action.sa_handler = sigterm_handler;
   sigaction(SIGINT, &action, NULL);
-  sigemptyset(&action.sa_mask);
-  sigaddset(&action.sa_mask, SIGUSR1);
-  action.sa_handler = sigusr1_handler;
-  sigaction(SIGUSR1, &action, NULL);
-  sigemptyset(&action.sa_mask);
-  sigaddset(&action.sa_mask, SIGUSR2);
-  action.sa_handler = sigusr2_handler;
-  sigaction(SIGUSR2, &action, NULL);
   debug_printf("Using signal handler SIGACTION\n");
 #else
   signal(SIGTERM, sigterm_handler);
   signal(SIGINT, sigterm_handler);
-  signal(SIGUSR1, sigusr1_handler);
-  signal(SIGUSR2, sigusr2_handler);
   debug_printf("Using signal handler SIGNAL\n");
 #endif // HAVE_SIGSET
+  g_unix_signal_add (SIGUSR1, sigusr1_handler, NULL);
+  g_unix_signal_add (SIGUSR2, sigusr2_handler, NULL);
 
 #ifdef HAVE_AVAHI
   if (autoshutdown_avahi)
@@ -14234,7 +14220,7 @@ main(int argc, char*argv[])
 		      NULL);
 
   // Run the main loop
-  gmainloop = g_main_loop_new (NULL, FALSE);
+  gmainloop = g_main_loop_new (NULL, TRUE);
 #if !defined(_WIN32)
 #  ifdef GLIB_CHECK_VERSION
 #    if GLIB_CHECK_VERSION(2, 30, 0)
@@ -14309,8 +14295,11 @@ main(int argc, char*argv[])
       g_timeout_add_seconds (autoshutdown_timeout, autoshutdown_execute, NULL);
   }
 
-  g_main_loop_run (gmainloop);
+  while (!terminating && g_main_loop_is_running (gmainloop))
+    g_main_context_iteration (NULL, TRUE);
 
+  if (terminating)
+    debug_printf("Caught signal %d, shutting down ...\n", (int)terminating);
   debug_printf("main loop exited\n");
   g_main_loop_unref (gmainloop);
   gmainloop = NULL;
