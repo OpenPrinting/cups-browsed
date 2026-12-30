@@ -5629,8 +5629,8 @@ get_local_queue_name(const char *service_name,
   // requested name Try name@host in such a case and if
   // this is also taken, ignore the printer
 
-  // Get available CUPS queues
-  update_local_printers ();
+  // The caller has updated the list of the available CUPS queues
+  // (update_local_printers()) and holds the lock.
 
   // We skip trying to use the queue name purely derived from the
   // remote CUPS queue name or make and model for remote CUPS queues
@@ -6751,6 +6751,25 @@ queue_overwritten (remote_printer_t *p)
 }
 
 
+//
+// Find a new local queue name for a printer entry, for a caller which
+// holds the lock. The lock is given back while the list of the
+// available CUPS queues gets updated, as get_local_printers() takes
+// it itself.
+//
+static char *
+new_local_queue_name (remote_printer_t *p,
+		      int *is_cups_queue)
+{
+  pthread_rwlock_unlock(&lock);
+  update_local_printers ();
+  pthread_rwlock_wrlock(&lock);
+
+  return (get_local_queue_name(p->service_name, p->make_model, p->resource,
+			       p->host, is_cups_queue, p->queue_name));
+}
+
+
 static void
 on_printer_modified (CupsNotifier *object,
 		     const gchar *text,
@@ -6856,10 +6875,7 @@ on_printer_modified (CupsNotifier *object,
 	  re_create = 0;
 	}
 	else if ((new_queue_name = // Try to find a new queue name
-		  get_local_queue_name(p->service_name, p->make_model,
-				       p->resource, p->host,
-				       &is_cups_queue,
-				       p->queue_name)) == NULL)
+		  new_local_queue_name(p, &is_cups_queue)) == NULL)
 	{
 	  // Not able to find a new name for the queue
 	  debug_printf("No new name for printer found, no replacement queue to be created.\n");
@@ -10061,11 +10077,13 @@ examine_discovered_printer_record(const char *host,
 		     (strcasestr(type, "_ipps") ? "ipps" : "ipp"), NULL,
 		     (ip != NULL ? ip : host), port, "/%s", resource);
 
-  // Determine the queue name
+  // Determine the queue name. Get the available CUPS queues first,
+  // without the lock, as get_local_printers() takes it itself.
   pthread_rwlock_unlock(&lock);
+  update_local_printers ();
+  pthread_rwlock_wrlock(&lock);
   local_queue_name = get_local_queue_name(service_name, make_model, resource,
 					  remote_host, &is_cups_queue, NULL);
-  pthread_rwlock_wrlock(&lock);
   if (local_queue_name == NULL)
     goto fail;
 
