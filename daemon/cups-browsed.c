@@ -11050,6 +11050,7 @@ browse_callback(AvahiServiceBrowser *b,
 	  }
 
 	  // Check whether we have listed this printer
+	  pthread_rwlock_wrlock(&lock);
 	  for (p = (remote_printer_t *)cupsArrayFirst(remote_printers);
 	       p; p = (remote_printer_t *)cupsArrayNext(remote_printers))
 	    if (p->status != STATUS_DISAPPEARED &&
@@ -11101,9 +11102,12 @@ browse_callback(AvahiServiceBrowser *b,
 	      }
 	    }
 
+	    pthread_rwlock_unlock(&lock);
 	    if (in_shutdown == 0)
 	      recheck_timer ();
 	  }
+	  else
+	    pthread_rwlock_unlock(&lock);
 	  break;
 	}
 
