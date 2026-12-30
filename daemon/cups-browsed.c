@@ -674,9 +674,15 @@ debug_printf(const char *format, ...)
 	fclose(lfp);
 	FILE *fp1 = fopen(debug_log_file, "r");
 	FILE *fp2 = fopen(debug_log_file_bckp, "w");
-	copyToFile(&fp1, &fp2);
-	fclose(fp1);
-	fclose(fp2);
+	if (fp1 && fp2)
+	  copyToFile(&fp1, &fp2);
+	else
+	  fprintf(stderr, "cups-browsed: ERROR: Failed creating debug log backup file %s\n",
+		  debug_log_file_bckp);
+	if (fp1)
+	  fclose(fp1);
+	if (fp2)
+	  fclose(fp2);
 	lfp = fopen(debug_log_file, "w");
       }
     }
