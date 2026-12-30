@@ -12058,9 +12058,9 @@ read_configuration (const char *filename)
 
   if ((fp = cupsFileOpen(filename, "r")) == NULL)
   {
+    // Do not return here, there can still be options from the command line
     debug_printf("unable to open configuration file; "
 		 "using defaults\n");
-    return;
   }
 
   i = 0;
@@ -12075,7 +12075,7 @@ read_configuration (const char *filename)
 	  strncpy(line, value, sizeof(line) - 1) &&
 	  ((strlen(value) > HTTP_MAX_BUFFER-1) ?
 	   line[HTTP_MAX_BUFFER-1] = '\0':  1)) ||
-	 cupsFileGetConf(fp, line, sizeof(line), &value, &linenum))
+	 (fp && cupsFileGetConf(fp, line, sizeof(line), &value, &linenum)))
   {
     if (linenum < 0)
     {
@@ -12866,7 +12866,8 @@ read_configuration (const char *filename)
     }
   }
 
-  cupsFileClose(fp);
+  if (fp)
+    cupsFileClose(fp);
 }
 
 
