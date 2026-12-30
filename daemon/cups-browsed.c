@@ -4031,13 +4031,13 @@ remove_bad_chars(const char *str_orig, // I - Original string
   // Add terminating zero
   str[j] = '\0';
 
-  // Cut off trailing separators
-  while (strlen(str) > 0 && str[strlen(str) - 1] == sep)
+  // Cut off trailing separators, but CUPS keeps it if there is nothing else
+  while (strlen(str) > (mode == 2 ? 1 : 0) && str[strlen(str) - 1] == sep)
     str[strlen(str) - 1] = '\0';
 
-  // Cut off leading separators
+  // Cut off leading separators, CUPS does not do so
   i = 0;
-  while (str[i] == sep)
+  while (mode != 2 && str[i] == sep)
     i ++;
 
   // Keep a free()-able string. +1 for trailing \0
