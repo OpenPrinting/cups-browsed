@@ -376,6 +376,7 @@ typedef struct resolver_args_s
 
 typedef struct create_args_s
 {
+  remote_printer_t* printer;
   char* queue;
   char* uri;
 } create_args_t;
@@ -6929,8 +6930,10 @@ on_printer_modified (CupsNotifier *object,
       // and simply re-create it under its original name
       p->status = STATUS_TO_BE_CREATED;
       p->timeout = time(NULL) + TIMEOUT_IMMEDIATELY;
-      debug_printf("CUPS queue %s with URI %s got damaged (PPD overwritten). Re-create it.",
+      debug_printf("CUPS queue %s with URI %s got damaged (PPD overwritten). Re-create it.\n",
 		   printer, p->uri);
+      if (in_shutdown == 0)
+	recheck_timer_locked();
     }
     else
     {
@@ -7796,8 +7799,13 @@ create_queue(void* arg)
   for (p = (remote_printer_t *)cupsArrayFirst(remote_printers);
        p; p = (remote_printer_t *)cupsArrayNext(remote_printers))
   {
-    if(!strcmp(p->queue_name, a->queue) && p->status == STATUS_TO_BE_CREATED)
+    // Do not search by name, the printers of a cluster have the same one
+    if (p == a->printer)
+    {
+      if (p->status != STATUS_TO_BE_CREATED)
+	p->called = 0;
       break;
+    }
   }
 
   pthread_rwlock_unlock(&lock);
@@ -7848,6 +7856,7 @@ create_queue(void* arg)
   {
     fprintf(stderr, "Max number of retries (%u) for creating print queue %s reached, skipping it.\n",
 	    HttpMaxRetries, p->queue_name);
+    p->timeout = (time_t) -1;
     goto end;
   }
 
@@ -8094,6 +8103,8 @@ create_queue(void* arg)
 	    free(ppdfile);
 	  if (loadedppd)
 	   free((char*)loadedppd);
+	  p->timeout = time(NULL) + TIMEOUT_RETRY;
+	  p->no_autosave = 0;
 	  goto end;
 	}
         num_cluster_printers ++;
@@ -8292,7 +8303,11 @@ create_queue(void* arg)
 	  if (s->status == STATUS_DISAPPEARED ||
 	      s->status == STATUS_UNCONFIRMED ||
 	      s->status == STATUS_TO_BE_RELEASED)
+	  {
+	    p->timeout = time(NULL) + TIMEOUT_RETRY;
+	    p->no_autosave = 0;
 	    goto end;
+	  }
 	  num_cluster_printers++;
 	}
       }
@@ -8424,6 +8439,11 @@ create_queue(void* arg)
     debug_printf("Print queue %s: we do not get notifications from CUPS, using direct device URI %s\n",
 		 p->queue_name, device_uri);
   }
+
+  // Forget the NickName of the previous PPD, it is different when the queue
+  // becomes a cluster
+  free(p->nickname);
+  p->nickname = NULL;
 
   // PPD readily available
   if (ppdfile)
@@ -8877,6 +8897,9 @@ create_queue(void* arg)
   if (http)
     httpClose(http);
   p->called = 0;
+  // Make the updates and retries happen which got scheduled here
+  if (in_shutdown == 0)
+    recheck_timer_locked();
   pthread_rwlock_unlock(&lock);
   free(a->uri);
   free(a->queue);
@@ -9198,6 +9221,7 @@ update_cups_queues(gpointer unused)
 			 p->queue_name);
 	    break;
 	  }
+	  arg->printer = p;
 	  arg->queue = strdup(p->queue_name);
 	  arg->uri = strdup(p->uri);
 
