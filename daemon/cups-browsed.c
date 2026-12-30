@@ -1851,6 +1851,8 @@ add_mediasize_attributes(char* cluster_name,
     }
     if (num_ranges)
     {
+      if (!num_sizes)
+	i = 0;
       for (range = cupsArrayFirst(size_ranges); range;
 	   i++, range = cupsArrayNext(size_ranges))
       {
