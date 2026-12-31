@@ -3575,10 +3575,10 @@ get_cluster_default_attributes(ipp_t** merged_attributes,
 // Function to see which printer in the cluster supports the
 // requested job attributes
 static int
-supports_job_attributes_requested(const gchar *printer,
-				  int printer_index,
-				  int job_id,
-				  int *print_quality)
+supports_job_attributes_requested_attrs(const gchar *printer,
+					ipp_t *prattrs,
+					int job_id,
+					int *print_quality)
 {
   char                  uri[1024];
   http_t                *http = NULL;
@@ -3593,13 +3593,11 @@ supports_job_attributes_requested(const gchar *printer,
                         *foldtype_supported = NULL,
                         *punchmedia_supported = NULL,
                         *color_supported = NULL;
-  remote_printer_t      *p;
   int                   i, count, side_found, orien_req, orien,
                         orien_found;
   cups_array_t          *sizes = NULL;
   int                   ret = 1;
 
-  p = (remote_printer_t *)cupsArrayIndex(remote_printers, printer_index);
   static const char * const jattrs[] =  // Job attributes we want
   {
     "all"
@@ -3637,7 +3635,7 @@ supports_job_attributes_requested(const gchar *printer,
   {
     str = ippGetString(attr, 0, NULL);
     debug_printf("The job-document is of the format %s\n.",str);
-    formats_supported = get_mimetype_attributes(p->prattrs);
+    formats_supported = get_mimetype_attributes(prattrs);
     if (!cupsArrayFind(formats_supported, (void *)str))
     {
       debug_printf("Printer %s doesn't support the document format %s\n",
@@ -3654,7 +3652,7 @@ supports_job_attributes_requested(const gchar *printer,
   {
     str = ippGetString(attr, 0, NULL);
     debug_printf("The job-sheets %s is requested for the job\n", str);
-    job_sheet_supported = get_supported_options(p->prattrs,
+    job_sheet_supported = get_supported_options(prattrs,
 						"job-sheets-supported");
     if (str)
     {
@@ -3679,7 +3677,7 @@ supports_job_attributes_requested(const gchar *printer,
     if (str)
     {
       multiple_doc_supported =
-	get_supported_options(p->prattrs,
+	get_supported_options(prattrs,
 			      "multiple-document-handling-supported");
       if (!cupsArrayFind(multiple_doc_supported, (void *)str))
       {
@@ -3700,7 +3698,7 @@ supports_job_attributes_requested(const gchar *printer,
     debug_printf("The mediatype %s is requested for the job\n", str);
     if (str != NULL)
     {
-      media_type_supported = get_supported_options(p->prattrs, "MediaType");
+      media_type_supported = get_supported_options(prattrs, "MediaType");
       if (!cupsArrayFind(media_type_supported, (void *)str) &&
 	  strcasecmp(str, AUTO_OPTION))
       {
@@ -3722,7 +3720,7 @@ supports_job_attributes_requested(const gchar *printer,
     if (str != NULL)
     {
       staplelocation_supported =
-	get_supported_options(p->prattrs, "StapleLocation");
+	get_supported_options(prattrs, "StapleLocation");
       if (!cupsArrayFind(staplelocation_supported, (void *)str) &&
 	  strcasecmp(str, "None"))
       {
@@ -3743,7 +3741,7 @@ supports_job_attributes_requested(const gchar *printer,
     debug_printf("The FoldType %s is requested for the job\n", str);
     if (str != NULL)
     {
-      foldtype_supported = get_supported_options(p->prattrs, "FoldType");
+      foldtype_supported = get_supported_options(prattrs, "FoldType");
       if (!cupsArrayFind(foldtype_supported, (void *)str) &&
 	  strcasecmp(str, "None"))
       {
@@ -3764,7 +3762,7 @@ supports_job_attributes_requested(const gchar *printer,
     debug_printf("The PunchMedia %s is requested for the job\n", str);
     if (str != NULL)
     {
-      punchmedia_supported = get_supported_options(p->prattrs, "PunchMedia");
+      punchmedia_supported = get_supported_options(prattrs, "PunchMedia");
       if (!cupsArrayFind(punchmedia_supported, (void *)str) &&
 	  strcasecmp(str, "none"))
       {
@@ -3785,7 +3783,7 @@ supports_job_attributes_requested(const gchar *printer,
     debug_printf("The ColorModel %s is requested for the job\n", str);
     if (str != NULL)
     {
-      color_supported = get_supported_options(p->prattrs, "ColorModel");
+      color_supported = get_supported_options(prattrs, "ColorModel");
       if (!cupsArrayFind(color_supported, (void *)str) &&
 	  strcasecmp(str,"Gray"))
       {
@@ -3805,7 +3803,7 @@ supports_job_attributes_requested(const gchar *printer,
     str = ippGetString(attr, 0, NULL);
     if (str)
     {
-      if ((attr1 = ippFindAttribute(p->prattrs, "sides-supported",
+      if ((attr1 = ippFindAttribute(prattrs, "sides-supported",
 				    IPP_TAG_KEYWORD)) != NULL)
       {
         for (i = 0, count = ippGetCount(attr1); i < count; i++)
@@ -3847,7 +3845,7 @@ supports_job_attributes_requested(const gchar *printer,
   {
     orien_found = 0;
     orien_req = ippGetInteger(attr, 0);
-    if ((attr1 = ippFindAttribute(p->prattrs,
+    if ((attr1 = ippFindAttribute(prattrs,
 				  "orientation-requested-supported",
 				  IPP_TAG_ENUM)) != NULL)
     {
@@ -3878,10 +3876,10 @@ supports_job_attributes_requested(const gchar *printer,
     str = ippGetString(attr, 0, NULL);
     if (str)
     {
-      sizes = get_pagesize(p->prattrs);
+      sizes = get_pagesize(prattrs);
       if (!cupsArrayFind(sizes, (void*)str))
       {
-        debug_printf("Printer %s doesn't support %s PageSize\n", p->uri, str);
+        debug_printf("Printer %s doesn't support %s PageSize\n", printer, str);
         ret = 0;
         goto cleanup;
       }
@@ -3894,7 +3892,7 @@ supports_job_attributes_requested(const gchar *printer,
 			       IPP_TAG_ZERO)) != NULL &&
       ippGetCount(attr) > 0)
   {
-    print_qualities = get_supported_options(p->prattrs, "cupsPrintQuality");
+    print_qualities = get_supported_options(prattrs, "cupsPrintQuality");
     str = ippGetString(attr, 0, NULL);
     debug_printf("%s\n", str);
     if (str && !strcmp(str, "High"))
@@ -3963,6 +3961,7 @@ supports_job_attributes_requested(const gchar *printer,
 // print service with forged PDL and/or make/model info gets broadcasted into
 // the local network.
 //
+
 
 static char *                          // O - Cleaned string
 remove_bad_chars(const char *str_orig, // I - Original string
@@ -5970,7 +5969,7 @@ on_job_state (CupsNotifier *object,
 {
   int i, count;
   char buf[2048];
-  remote_printer_t *p, *q, *r, *s=NULL;
+  remote_printer_t *p, *q, *r;
   http_t *http_printer = NULL;
   ipp_t *request, *response, *printer_attributes = NULL;
   ipp_attribute_t *attr;
@@ -6101,12 +6100,92 @@ on_job_state (CupsNotifier *object,
 		   printer);
       return;
     }
-    pthread_rwlock_wrlock(&lock);
+    typedef struct {
+      int orig_index;
+      char *uri;
+      char *host;
+      char *ip;
+      int port;
+      char *queue_name;
+      char *pdl;
+      ipp_t *prattrs;
+    } job_cand_t;
+    job_cand_t *cands = NULL;
+    int num_cands = 0;
+    int cap_cands = 0;
+    int snap_last_printer = 0;
+    int snap_total = 0;
+    int has_queue = 0;
+
+    pthread_rwlock_rdlock(&lock);
     q = printer_record(printer);
     // If we hit a slave and not the master, switch to the master
     if (q && q->slave_of)
       q = q->slave_of;
     if (q && q->queue_name)
+    {
+      has_queue = 1;
+      snap_total = cupsArrayCount(remote_printers);
+      snap_last_printer = q->last_printer;
+      if (snap_last_printer < 0 || snap_last_printer >= snap_total)
+	snap_last_printer = 0;
+      log_cluster(q);
+      num_of_printers = 0;
+      for (r = (remote_printer_t *)cupsArrayFirst(remote_printers);
+	   r; r = (remote_printer_t *)cupsArrayNext(remote_printers))
+      {
+	if (!strcmp(r->queue_name, q->queue_name))
+	{
+	  if (r->status == STATUS_DISAPPEARED ||
+	      r->status == STATUS_UNCONFIRMED ||
+	      r->status == STATUS_TO_BE_RELEASED)
+	    continue;
+	  num_of_printers ++;
+	}
+      }
+      if (snap_total > 0)
+      {
+	for (i = snap_last_printer + 1; ; i++)
+	{
+	  if (i >= snap_total)
+	    i = 0;
+	  p = (remote_printer_t *)cupsArrayIndex(remote_printers, i);
+	  if (!strcasecmp(p->queue_name, printer) &&
+	      p->status == STATUS_CONFIRMED)
+	  {
+	    if (num_cands == cap_cands)
+	    {
+	      int ncap = cap_cands ? cap_cands * 2 : 8;
+	      job_cand_t *nc = realloc(cands, (size_t)ncap * sizeof(job_cand_t));
+	      if (!nc)
+		break;
+	      cands = nc;
+	      cap_cands = ncap;
+	    }
+	    job_cand_t *c = &cands[num_cands++];
+	    c->orig_index = i;
+	    c->uri = p->uri ? strdup(p->uri) : NULL;
+	    c->host = p->host ? strdup(p->host) : NULL;
+	    c->ip = p->ip ? strdup(p->ip) : NULL;
+	    c->port = p->port;
+	    c->queue_name = p->queue_name ? strdup(p->queue_name) : NULL;
+	    c->pdl = p->pdl ? strdup(p->pdl) : NULL;
+	    c->prattrs = NULL;
+	    if (p->prattrs)
+	    {
+	      c->prattrs = ippNew();
+	      if (c->prattrs)
+		ippCopyAttributes(c->prattrs, p->prattrs, 0, NULL, NULL);
+	    }
+	  }
+	  if (i == snap_last_printer)
+	    break;
+	}
+      }
+    }
+    pthread_rwlock_unlock(&lock);
+
+    if (has_queue)
     {
       // We have remote CUPS queue(s) and so are using the implicitclass 
       // backend
@@ -6118,62 +6197,40 @@ on_job_state (CupsNotifier *object,
       // printer in the list. Method taken from the cupsdFindAvailablePrinter()
       // function of the scheduler/classes.c file of CUPS.
 
-      if (q->last_printer < 0 ||
-	  q->last_printer >= cupsArrayCount(remote_printers))
-	q->last_printer = 0;
-      log_cluster(q);
-      for (i = q->last_printer + 1; ; i++)
+      job_cand_t *scand = NULL;
+      for (int ci = 0; ci < num_cands; ci++)
       {
-	if (i >= cupsArrayCount(remote_printers))
-	  i = 0;
-	p = (remote_printer_t *)cupsArrayIndex(remote_printers, i);
-	if (!strcasecmp(p->queue_name, printer) &&
-	    p->status == STATUS_CONFIRMED)
+	job_cand_t *cand = &cands[ci];
+	i = cand->orig_index;
+	if (1)
 	{
-	  num_of_printers = 0;
-	  for (r = (remote_printer_t *)cupsArrayFirst(remote_printers);
-	       r; r = (remote_printer_t *)cupsArrayNext(remote_printers))
-	  {
-	    if (!strcmp(r->queue_name, q->queue_name))
-	    {
-	      if(r->status == STATUS_DISAPPEARED ||
-		 r->status == STATUS_UNCONFIRMED ||
-		 r->status == STATUS_TO_BE_RELEASED )
-		continue;
-	      num_of_printers ++;
-	    }
-	  }
-
 	  // If we are in a cluster, see whether the printer supports the 
 	  // requested job attributes
 	  if (num_of_printers > 1)
 	  {
-	    if (!supports_job_attributes_requested(printer, i, job_id,
-						   &print_quality))
+	    if (!supports_job_attributes_requested_attrs(printer, cand->prattrs,
+							 job_id, &print_quality))
 	    {
 	      debug_printf("Printer with uri %s in cluster %s doesn't support the requested job attributes\n",
-			   p->uri, p->queue_name);
-	      if (i == q->last_printer)
-		break;
-	      else
-		continue;
+			   cand->uri, cand->queue_name);
+	      continue;
 	    }
 	  }
 	  debug_printf("Checking state of remote printer %s on host %s, IP %s, port %d.\n",
-		       p->uri, p->host, p->ip, p->port);
+		       cand->uri, cand->host, cand->ip, cand->port);
 
 	  // Check whether the printer is idle, processing, or disabled
-	  debug_printf("HTTP connection to %s:%d established.\n", p->host,
-		       p->port);
-	  response = get_remote_printer_attributes(p->uri, pattrs,
+	  debug_printf("HTTP connection to %s:%d established.\n", cand->host,
+		       cand->port);
+	  response = get_remote_printer_attributes(cand->uri, pattrs,
 						   sizeof(pattrs) /
 						   sizeof(pattrs[0]),
 						   NULL, 0, 0);
 	  debug_log_out(cf_get_printer_attributes_log);
 	  if (response != NULL)
 	  {
-	    debug_printf("IPP request to %s:%d successful.\n", p->host,
-			 p->port);
+	    debug_printf("IPP request to %s:%d successful.\n", cand->host,
+			 cand->port);
 	    pname = NULL;
 	    pstate = IPP_PSTATE_IDLE;
 	    paccept = 0;
@@ -6218,20 +6275,20 @@ on_job_state (CupsNotifier *object,
 	      if (paccept)
 	      {
 		debug_printf("Printer %s on host %s, port %d is accepting jobs.\n",
-			     p->uri, p->host, p->port);
+			     cand->uri, cand->host, cand->port);
 		switch (pstate)
 		{
 		  case IPP_PSTATE_IDLE:
 		      valid_dest_found = 1;
-		      dest_host = p->ip ? p->ip : p->host;
-		      strncpy(destination_uri, p->uri,
+		      dest_host = cand->ip ? cand->ip : cand->host;
+		      strncpy(destination_uri, cand->uri,
 			      sizeof(destination_uri) - 1);
-		      printer_attributes = p->prattrs;
-		      pdl = p->pdl;
-		      s = p;
+		      printer_attributes = cand->prattrs;
+		      pdl = cand->pdl;
+		      scand = cand;
 		      dest_index = i;
 		      debug_printf("Printer %s on host %s, port %d is idle, take this as destination and stop searching.\n",
-				   p->uri, p->host, p->port);
+				   cand->uri, cand->host, cand->port);
 		      break;
 		  case IPP_PSTATE_PROCESSING:
 		      valid_dest_found = 1;
@@ -6240,27 +6297,27 @@ on_job_state (CupsNotifier *object,
 			num_jobs = 0;
 			http_printer =
 			  httpConnectEncryptShortTimeout
-			    (p->ip ? p->ip : p->host, p->port,
+			    (cand->ip ? cand->ip : cand->host, cand->port,
 			     HTTP_ENCRYPTION_IF_REQUESTED);
 			if (http_printer)
 			{
 			  httpSetTimeout(http_printer, HttpRemoteTimeout,
 					 http_timeout_cb, NULL);
-			  num_jobs = get_number_of_jobs(http_printer, p->uri, 0,
+			  num_jobs = get_number_of_jobs(http_printer, cand->uri, 0,
 							CUPS_WHICHJOBS_ACTIVE);
 			  if (num_jobs >= 0 && num_jobs < min_jobs)
 			  {
 			    min_jobs = num_jobs;
-			    dest_host = p->ip ? p->ip : p->host;
-			    strncpy(destination_uri, p->uri,
+			    dest_host = cand->ip ? cand->ip : cand->host;
+			    strncpy(destination_uri, cand->uri,
 				    sizeof(destination_uri) - 1);
-			    printer_attributes = p->prattrs;
-			    pdl = p->pdl;
-			    s = p;
+			    printer_attributes = cand->prattrs;
+			    pdl = cand->pdl;
+			    scand = cand;
 			    dest_index = i;
 			  }
 			  debug_printf("Printer %s on host %s, port %d is printing and it has %d jobs.\n",
-				       p->uri, p->host, p->port,
+				       cand->uri, cand->host, cand->port,
 				       num_jobs);
 			  httpClose(http_printer);
 			  http_printer = NULL;
@@ -6268,18 +6325,18 @@ on_job_state (CupsNotifier *object,
 		      }
 		      else
 			debug_printf("Printer %s on host %s, port %d is printing.\n",
-				     p->uri, p->host, p->port);
+				     cand->uri, cand->host, cand->port);
 		      break;
 		  case IPP_PSTATE_STOPPED:
 		      debug_printf("Printer %s on host %s, port %d is disabled, skip it.\n",
-				   p->uri, p->host, p->port);
+				   cand->uri, cand->host, cand->port);
 		      break;
 		}
 	      }
 	      else
 	      {
 		debug_printf("Printer %s on host %s, port %d is not accepting jobs, skip it.\n",
-			     p->uri, p->host, p->port);
+			     cand->uri, cand->host, cand->port);
 	      }
 	      break;
 	    }
@@ -6289,16 +6346,14 @@ on_job_state (CupsNotifier *object,
 
 	    if (pstate == IPP_PSTATE_IDLE && paccept)
 	    {
-	      q->last_printer = i;
+	      dest_index = i;
 	      break;
 	    }
 	  }
 	  else
-	    debug_printf("IPP request to %s:%d failed.\n", p->host,
-			 p->port);
+	    debug_printf("IPP request to %s:%d failed.\n", cand->host,
+			 cand->port);
 	}
-	if (i == q->last_printer)
-	  break;
       }
 
       // Write the selected destination host into an option of our implicit
@@ -6311,7 +6366,6 @@ on_job_state (CupsNotifier *object,
 				    (cups_afree_func_t)free)) == NULL)
       {
 	debug_printf("Could Not allocate memory for cups Array \n");
-	pthread_rwlock_unlock(&lock);
 	httpClose(http);
 	return;
       }
@@ -6382,8 +6436,8 @@ on_job_state (CupsNotifier *object,
       max_res = cfNewResolution(0, 0);
       min_res = cfNewResolution(0, 0);
 
-      if (s &&
-	  ((attr = ippFindAttribute(s->prattrs, "printer-resolution-supported",
+      if (scand &&
+	  ((attr = ippFindAttribute(scand->prattrs, "printer-resolution-supported",
 				    IPP_TAG_RESOLUTION)) != NULL))
       {
 	for (i = 0, count = ippGetCount(attr); i < count; i ++)
@@ -6423,7 +6477,7 @@ on_job_state (CupsNotifier *object,
       // If none of the below dpi is selected then default dpi will be
       // sent as 600
       snprintf(resolution,sizeof(resolution), "600dpi");
-      if (s && print_quality == 3)
+      if (scand && print_quality == 3)
       {
 	if (min_res != NULL)
 	{
@@ -6434,7 +6488,7 @@ on_job_state (CupsNotifier *object,
 		     min_res->y);
 	}
       }
-      else if (s && print_quality == 5)
+      else if (scand && print_quality == 5)
       {
 	if (max_res != NULL)
 	{
@@ -6445,9 +6499,9 @@ on_job_state (CupsNotifier *object,
 		     max_res->y);
 	}
       }
-      else if (s)
+      else if (scand)
       {
-	if ((attr = ippFindAttribute(s->prattrs, "printer-resolution-default",
+	if ((attr = ippFindAttribute(scand->prattrs, "printer-resolution-default",
 				     IPP_TAG_ZERO)) != NULL)
 	{
 	  if ((res = cfIPPResToResolution(attr, 0)) != NULL)
@@ -6475,7 +6529,13 @@ on_job_state (CupsNotifier *object,
 		   "requesting-user-name", NULL, cupsUser());
       if (dest_host)
       {
-	q->last_printer = dest_index;
+	pthread_rwlock_wrlock(&lock);
+	q = printer_record(printer);
+	if (q && q->slave_of)
+	  q = q->slave_of;
+	if (q)
+	  q->last_printer = dest_index;
+	pthread_rwlock_unlock(&lock);
 	snprintf(buf, sizeof(buf), "\"%d %s %s %s\"", job_id, destination_uri,
 		 document_format, resolution);
 	debug_printf("Destination for job %d to %s: %s\n",
@@ -6511,7 +6571,17 @@ on_job_state (CupsNotifier *object,
 		     cupsLastErrorString());
       }
     }
-    pthread_rwlock_unlock(&lock);
+    for (int ci = 0; ci < num_cands; ci++)
+    {
+      free(cands[ci].uri);
+      free(cands[ci].host);
+      free(cands[ci].ip);
+      free(cands[ci].queue_name);
+      free(cands[ci].pdl);
+      if (cands[ci].prattrs)
+	ippDelete(cands[ci].prattrs);
+    }
+    free(cands);
     httpClose(http);
   }
 }
