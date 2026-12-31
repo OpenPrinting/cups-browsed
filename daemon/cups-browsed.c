@@ -4820,7 +4820,9 @@ is_disabled(const char *printer,
   ippAddString(request, IPP_TAG_OPERATION, IPP_TAG_NAME,
 	       "requesting-user-name",
 	       NULL, cupsUser());
-  if ((response = cupsDoRequest(http, request, "/")) != NULL)
+  response = cupsDoRequest(http, request, "/");
+  httpClose(http);
+  if (response != NULL)
   {
     for (attr = ippFirstAttribute(response); attr != NULL;
 	 attr = ippNextAttribute(response))
@@ -4908,7 +4910,6 @@ is_disabled(const char *printer,
     }
     return (NULL);
   }
-  httpClose(http);
   debug_printf("ERROR: Request for printer info failed: %s\n",
 	       cupsLastErrorString());
   if (pstatemsg != NULL)
