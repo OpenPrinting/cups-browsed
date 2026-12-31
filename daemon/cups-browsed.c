@@ -13585,6 +13585,11 @@ fail:
 
   // Clean up things
 
+  // Resolver threads use local_printers and local_printers_context, which
+  // we free below. Wait for a running one and keep the others out until we
+  // exit.
+  pthread_rwlock_wrlock(&resolvelock);
+
   in_shutdown = 1;
   
   if (proxy)
