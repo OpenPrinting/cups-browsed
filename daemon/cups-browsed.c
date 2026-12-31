@@ -9324,7 +9324,7 @@ recheck_timer_locked(void)
 static void
 recheck_timer(void)
 {
-  pthread_rwlock_rdlock(&lock);
+  pthread_rwlock_wrlock(&lock);
   recheck_timer_locked();
   pthread_rwlock_unlock(&lock);
 }
