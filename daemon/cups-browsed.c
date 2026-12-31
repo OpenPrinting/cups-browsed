@@ -7752,6 +7752,8 @@ create_queue(void* arg)
   if (!p || p->status != STATUS_TO_BE_CREATED)
   {
     pthread_rwlock_unlock(&lock);
+    free(a->uri);
+    free(a->queue);
     free(a);
     return;
   }
