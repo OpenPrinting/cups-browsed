@@ -474,6 +474,7 @@ static gboolean browsedeny_all = FALSE;
 static browse_order_t browse_order;
 static cups_array_t *browsefilter;
 
+static pthread_mutex_t local_printers_lock;
 static GHashTable *local_printers;
 static GHashTable *cups_supported_remote_printers;
 static browsepoll_t *local_printers_context = NULL;
@@ -4217,6 +4218,52 @@ local_printer_is_same_device (gpointer key,
 	   g_str_equal(lresource, p->resource)));
 }
 
+static gboolean
+local_printer_is_taken (const char *name)
+{
+  char *lower;
+  local_printer_t *lp;
+  gboolean taken;
+
+  if (!name)
+    return FALSE;
+  lower = g_ascii_strdown(name, -1);
+  pthread_mutex_lock(&local_printers_lock);
+  lp = g_hash_table_lookup(local_printers, lower);
+  taken = (lp && !lp->cups_browsed_controlled);
+  pthread_mutex_unlock(&local_printers_lock);
+  free(lower);
+  return taken;
+}
+
+static gboolean
+local_printer_exists (const char *name)
+{
+  char *lower;
+  gboolean exists;
+
+  if (!name)
+    return FALSE;
+  lower = g_ascii_strdown(name, -1);
+  pthread_mutex_lock(&local_printers_lock);
+  exists = (g_hash_table_lookup(local_printers, lower) != NULL);
+  pthread_mutex_unlock(&local_printers_lock);
+  free(lower);
+  return exists;
+}
+
+static gboolean
+local_printer_find_same_device (remote_printer_t *p)
+{
+  gboolean found;
+  pthread_mutex_lock(&local_printers_lock);
+  found = (g_hash_table_find(local_printers,
+                             local_printer_is_same_device, p) != NULL);
+  pthread_mutex_unlock(&local_printers_lock);
+  return found;
+}
+
+
 
 static gboolean
 local_printer_has_uuid (gpointer key,
@@ -4343,7 +4390,7 @@ get_printer_uuid(http_t *http_printer,
 static void
 get_local_printers (void)
 {
-  pthread_rwlock_wrlock(&lock);
+  pthread_mutex_lock(&local_printers_lock);
 
   dest_list_t dest_list = {0, NULL};
   http_t *http = NULL;
@@ -4447,7 +4494,7 @@ get_local_printers (void)
   if (http)
     httpClose(http);
 
-  pthread_rwlock_unlock(&lock);
+  pthread_mutex_unlock(&local_printers_lock);
 }
 
 
@@ -4457,8 +4504,12 @@ update_local_printers (void)
   gboolean get_printers = FALSE;
   http_t *http;
 
+  pthread_mutex_lock(&local_printers_lock);
   if (inhibit_local_printers_update)
+  {
+    pthread_mutex_unlock(&local_printers_lock);
     return;
+  }
 
   http = http_connect_local();
   if (http &&
@@ -4488,6 +4539,7 @@ update_local_printers (void)
 
   if (http)
     httpClose(http);
+  pthread_mutex_unlock(&local_printers_lock);
 }
 
 
@@ -5766,13 +5818,9 @@ get_local_queue_name(const char *service_name,
       (!exclude || strcasecmp(queue_name, exclude)))
   {
     // Is there a local queue with the name of the remote queue?
-    local_queue_name_lower = g_ascii_strdown(queue_name, -1);
-    local_printer = g_hash_table_lookup (local_printers,
-					 local_queue_name_lower);
-    free(local_queue_name_lower);
     // To decide on whether the queue name is already taken, only
     // consider CUPS queues not created by us.
-    if (local_printer && !local_printer->cups_browsed_controlled)
+    if (local_printer_is_taken(queue_name))
     {
       debug_printf("Queue name %s already taken.\n",
 		   queue_name);
@@ -5802,11 +5850,7 @@ get_local_queue_name(const char *service_name,
     debug_printf("Using fallback queue name: %s\n",
 		 local_queue_name);
     // Is there a local queue with the name <queue>@<host>?
-    local_queue_name_lower = g_ascii_strdown(local_queue_name, -1);
-    local_printer = g_hash_table_lookup (local_printers,
-					 local_queue_name_lower);
-    free(local_queue_name_lower);
-    if ((local_printer && !local_printer->cups_browsed_controlled) ||
+    if (local_printer_is_taken(local_queue_name) ||
 	(exclude && !strcasecmp(local_queue_name, exclude)))
     {
       // Found also a local queue with name <queue>@<host> (or
@@ -5833,11 +5877,7 @@ get_local_queue_name(const char *service_name,
   {
     if (exclude && !strcasecmp(cluster->local_queue_name, exclude))
       continue;
-    local_queue_name_lower = g_ascii_strdown(cluster->local_queue_name, -1);
-    local_printer = g_hash_table_lookup (local_printers,
-					 local_queue_name_lower);
-    free(local_queue_name_lower);
-    if (local_printer && !local_printer->cups_browsed_controlled)
+    if (local_printer_is_taken(cluster->local_queue_name))
       continue;
     for (member = cupsArrayFirst(cluster->members);
 	 member;
@@ -6745,11 +6785,9 @@ on_printer_deleted (CupsNotifier *object,
     update_local_printers ();
     // Look up print queue in the list
     local_queue_name_lower = g_ascii_strdown(printer, -1);
-    local_printer = g_hash_table_lookup (local_printers,
-					 local_queue_name_lower);
     free(local_queue_name_lower);
     // If the queue is there again, do not re-create it
-    if (local_printer)
+    if (local_printer_exists(printer))
     {
       debug_printf("Printer %s already re-created.\n",
 		   printer);
@@ -7067,8 +7105,7 @@ on_printer_modified (CupsNotifier *object,
 	is_cups_queue = (p->netprinter == 0 ? 1 : 0);
 	re_create = 1;
 	// Is there a local queue with the same URI as the remote queue?
-	if (g_hash_table_find (local_printers,
-			       local_printer_is_same_device, p))
+	if (local_printer_find_same_device(p))
 	{
 	  // Found a local queue with the same URI as our discovered printer
 	  // would get, so ignore this remote printer
@@ -14191,6 +14228,13 @@ main(int argc, char*argv[])
   local_hostnames = cupsArrayNew(NULL, NULL);
   update_netifs (NULL);
 
+  {
+    pthread_mutexattr_t lmattr;
+    pthread_mutexattr_init(&lmattr);
+    pthread_mutexattr_settype(&lmattr, PTHREAD_MUTEX_RECURSIVE);
+    pthread_mutex_init(&local_printers_lock, &lmattr);
+    pthread_mutexattr_destroy(&lmattr);
+  }
   local_printers = g_hash_table_new_full (g_str_hash,
 					  g_str_equal,
 					  g_free,
@@ -14443,6 +14487,7 @@ fail:
     free (BrowsePoll);
   }
 
+  pthread_mutex_lock(&local_printers_lock);
   if (local_printers_context)
   {
     browse_poll_cancel_subscription (local_printers_context);
@@ -14460,6 +14505,9 @@ fail:
     close (browsesocket);
 
   g_hash_table_destroy (local_printers);
+  local_printers = NULL;
+  pthread_mutex_unlock(&local_printers_lock);
+  pthread_mutex_destroy(&local_printers_lock);
   g_hash_table_destroy (cups_supported_remote_printers);
 
   // Close log file if we have one
