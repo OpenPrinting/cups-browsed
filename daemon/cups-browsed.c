@@ -35,9 +35,11 @@
 #include <pthread.h>
 
 #include <glib.h>
+#if !defined(_WIN32) && GLIB_CHECK_VERSION(2, 30, 0)
+#  include <glib-unix.h>
+#endif
 #ifdef __linux__
 #  include <stdint.h>
-#  include <glib-unix.h>
 #  include <sys/timerfd.h>
 #endif // __linux__
 
@@ -229,6 +231,7 @@ typedef struct browsepoll_s
   gboolean can_subscribe;
   int subscription_id;
   int sequence_number;
+  guint timer_id;
 
   // Remember which printers we discovered. This way we can just ask
   // if anything has changed, and if not we know these printers are
@@ -312,6 +315,77 @@ typedef enum browse_options_update
   STATIC,
   DYNAMIC
 } browse_options_update_t;
+
+// Staged configuration for reloadable settings
+typedef struct configuration_s
+{
+  // Browse rules
+  cups_array_t *browseallow;
+  gboolean browseallow_all;
+  gboolean browsedeny_all;
+  browse_order_t browse_order;
+
+  // Browse filters
+  cups_array_t *browsefilter;
+
+  // Printer clusters
+  cups_array_t *clusters;
+
+  // BrowsePoll configuration
+  browsepoll_t **BrowsePoll;
+  size_t NumBrowsePoll;
+  uint16_t BrowsePort;
+
+  // Queue and discovery behavior
+  unsigned int BrowseLocalProtocols;
+  unsigned int BrowseRemoteProtocols;
+  unsigned int BrowseInterval;
+  unsigned int BrowseTimeout;
+  unsigned int DNSSDRemovalDelay;
+
+  // HTTP behavior
+  unsigned int HttpLocalTimeout;
+  unsigned int HttpRemoteTimeout;
+  unsigned int HttpMaxRetries;
+  unsigned int notify_lease_duration;
+
+  // Device URI and queue naming behavior
+  unsigned int DNSSDBasedDeviceURIs;
+  ip_based_uris_t IPBasedDeviceURIs;
+  local_queue_naming_t LocalQueueNamingRemoteCUPS;
+  local_queue_naming_t LocalQueueNamingIPPPrinter;
+
+  // Queue creation and clustering behavior
+  unsigned int OnlyUnsupportedByCUPS;
+  unsigned int UseCUPSGeneratedPPDs;
+  unsigned int CreateRemoteRawPrinterQueues;
+  unsigned int CreateRemoteCUPSPrinterQueues;
+  create_ipp_printer_queues_t CreateIPPPrinterQueues;
+  int NewIPPPrinterQueuesShared;
+  unsigned int NewBrowsePollQueuesShared;
+  unsigned int AllowResharingRemoteCUPSPrinters;
+  unsigned int KeepGeneratedQueuesOnShutdown;
+  int AutoClustering;
+  load_balancing_type_t LoadBalancingType;
+  int FrequentNetifUpdate;
+
+  // Queue options and update pacing
+  char *DefaultOptions;
+  browse_options_update_t method;
+  int update_cups_queues_max_per_call;
+  int pause_between_cups_queue_updates;
+
+  // Auto-shutdown configuration
+  int autoshutdown;
+  int autoshutdown_avahi;
+  int autoshutdown_timeout;
+  autoshutdown_inactivity_type_t autoshutdown_on;
+
+  // Debug logging settings
+  int debug_stderr;
+  int debug_logfile;
+  unsigned int DebugLogFileSize;
+} configuration_t;
 
 typedef struct media_size_s
 {
@@ -11946,6 +12020,8 @@ browse_poll (gpointer data)
   http_t *http = NULL;
   gboolean get_printers = FALSE;
 
+  context->timer_id = 0;
+
   debug_printf("browse_poll() in THREAD %ld\n", pthread_self());
 
   debug_printf("browse polling %s:%d\n",
@@ -12000,7 +12076,8 @@ browse_poll (gpointer data)
     httpClose (http);
 
   // Call a new timeout handler so that we run again
-  g_timeout_add_seconds (BrowseInterval, browse_poll, data);
+  if (!terminating && !in_shutdown)
+    context->timer_id = g_timeout_add_seconds (BrowseInterval, browse_poll, data);
 
   // Stop this timeout handler, we called a new one
   return (FALSE);
@@ -12065,29 +12142,245 @@ sigusr2_handler(int sig)
 }
 
 
+/*
+ * 'configuration_init()' - Initialize a configuration_t structure with
+ *                          documented defaults and empty collections.
+ */
+
 static int
-read_browseallow_value (const char *value, allow_sense_t sense)
+configuration_init (configuration_t *config)
+{
+  if (!config)
+    return (-1);
+
+  memset (config, 0, sizeof (*config));
+
+  config->browseallow = cupsArrayNew (NULL, NULL);
+  config->browsefilter = cupsArrayNew (NULL, NULL);
+  config->clusters = cupsArrayNew (NULL, NULL);
+  if (!config->browseallow || !config->browsefilter || !config->clusters)
+    return (-1);
+
+  config->browseallow_all = FALSE;
+  config->browsedeny_all = FALSE;
+  config->browse_order = ORDER_DENY_ALLOW;
+
+  config->BrowsePoll = NULL;
+  config->NumBrowsePoll = 0;
+  config->BrowsePort = 631;
+
+  config->BrowseLocalProtocols = 0;
+  config->BrowseRemoteProtocols = BROWSE_DNSSD;
+  config->BrowseInterval = 60;
+  config->BrowseTimeout = 300;
+  config->DNSSDRemovalDelay = 30;
+
+  config->HttpLocalTimeout = 5;
+  config->HttpRemoteTimeout = 10;
+  config->HttpMaxRetries = 5;
+  config->notify_lease_duration = 86400;
+
+  config->DNSSDBasedDeviceURIs = 1;
+  config->IPBasedDeviceURIs = IP_BASED_URIS_NO;
+
+#ifdef NAMING_MAKE_MODEL
+  config->LocalQueueNamingRemoteCUPS = LOCAL_QUEUE_NAMING_MAKE_MODEL;
+#else
+# ifdef NAMING_REMOTE_NAME
+  config->LocalQueueNamingRemoteCUPS = LOCAL_QUEUE_NAMING_REMOTE_NAME;
+# else
+  config->LocalQueueNamingRemoteCUPS = LOCAL_QUEUE_NAMING_DNSSD;
+# endif
+#endif
+  config->LocalQueueNamingIPPPrinter = LOCAL_QUEUE_NAMING_DNSSD;
+
+  config->OnlyUnsupportedByCUPS = 0;
+  config->UseCUPSGeneratedPPDs = 0;
+  config->CreateRemoteRawPrinterQueues = 0;
+  config->CreateRemoteCUPSPrinterQueues = 1;
+
+#ifdef ONLY_LOCAL_IPP_PRINTERS_AUTO_SETUP
+  config->CreateIPPPrinterQueues = IPP_PRINTERS_LOCAL_ONLY;
+#else
+# ifdef ONLY_DRIVERLESS_IPP_PRINTERS_AUTO_SETUP
+  config->CreateIPPPrinterQueues = IPP_PRINTERS_DRIVERLESS;
+# else
+  config->CreateIPPPrinterQueues = IPP_PRINTERS_ALL;
+# endif
+#endif
+
+#ifdef SAVING_CREATED_QUEUES
+  config->KeepGeneratedQueuesOnShutdown = 1;
+#else
+  config->KeepGeneratedQueuesOnShutdown = 0;
+#endif
+
+  config->NewIPPPrinterQueuesShared = 0;
+  config->NewBrowsePollQueuesShared = 0;
+  config->AllowResharingRemoteCUPSPrinters = 0;
+  config->AutoClustering = 1;
+  config->LoadBalancingType = QUEUE_ON_CLIENT;
+
+#ifdef FREQUENT_NETIF_UPDATE
+  config->FrequentNetifUpdate = 1;
+#else
+  config->FrequentNetifUpdate = 0;
+#endif
+
+  config->DefaultOptions = NULL;
+  config->method = NONE;
+  config->update_cups_queues_max_per_call = 10;
+  config->pause_between_cups_queue_updates = 1;
+
+  config->autoshutdown = 0;
+  config->autoshutdown_avahi = 0;
+  config->autoshutdown_timeout = 30;
+  config->autoshutdown_on = NO_QUEUES;
+
+  config->debug_stderr = 0;
+  config->debug_logfile = 0;
+  config->DebugLogFileSize = 300;
+
+  return (0);
+}
+
+
+/*
+ * 'configuration_free()' - Release all resources owned by a configuration_t.
+ *                          When free_browsepoll is FALSE, BrowsePoll entries
+ *                          are assumed to have been transferred to active state.
+ */
+
+static void
+configuration_free (configuration_t *config,
+		    gboolean free_browsepoll)
+{
+  allow_t *allow;
+  browse_filter_t *filter;
+  cluster_t *cluster;
+  char *member;
+  size_t i;
+
+  if (!config)
+    return;
+
+  if (config->browseallow)
+  {
+    while ((allow = cupsArrayFirst (config->browseallow)) != NULL)
+    {
+      cupsArrayRemove (config->browseallow, allow);
+      free (allow);
+    }
+    cupsArrayDelete (config->browseallow);
+    config->browseallow = NULL;
+  }
+
+  if (config->browsefilter)
+  {
+    while ((filter = cupsArrayFirst (config->browsefilter)) != NULL)
+    {
+      cupsArrayRemove (config->browsefilter, filter);
+      if (filter->field)
+	free (filter->field);
+      if (filter->regexp)
+	free (filter->regexp);
+      if (filter->cregexp)
+      {
+	regfree (filter->cregexp);
+	free (filter->cregexp);
+      }
+      free (filter);
+    }
+    cupsArrayDelete (config->browsefilter);
+    config->browsefilter = NULL;
+  }
+
+  if (config->clusters)
+  {
+    while ((cluster = cupsArrayFirst (config->clusters)) != NULL)
+    {
+      cupsArrayRemove (config->clusters, cluster);
+      if (cluster->local_queue_name)
+	free (cluster->local_queue_name);
+      if (cluster->members)
+      {
+	while ((member = cupsArrayFirst (cluster->members)) != NULL)
+	{
+	  cupsArrayRemove (cluster->members, member);
+	  free (member);
+	}
+	cupsArrayDelete (cluster->members);
+      }
+      free (cluster);
+    }
+    cupsArrayDelete (config->clusters);
+    config->clusters = NULL;
+  }
+
+  if (config->BrowsePoll)
+  {
+    if (free_browsepoll)
+    {
+      for (i = 0; i < config->NumBrowsePoll; i++)
+      {
+	if (config->BrowsePoll[i])
+	{
+	  if (config->BrowsePoll[i]->server)
+	    free (config->BrowsePoll[i]->server);
+	  if (config->BrowsePoll[i]->printers)
+	    g_list_free_full (config->BrowsePoll[i]->printers,
+			      browsepoll_printer_free);
+	  g_free (config->BrowsePoll[i]);
+	}
+      }
+    }
+    free (config->BrowsePoll);
+    config->BrowsePoll = NULL;
+  }
+  config->NumBrowsePoll = 0;
+
+  if (config->DefaultOptions)
+  {
+    free (config->DefaultOptions);
+    config->DefaultOptions = NULL;
+  }
+}
+
+
+/*
+ * 'read_browseallow_value_config()' - Parse a BrowseAllow/BrowseDeny value into
+ *                                     a staged configuration_t without
+ *                                     touching global state.
+ */
+
+static int
+read_browseallow_value_config (configuration_t *config,
+			       const char *value,
+			       allow_sense_t sense)
 {
   char *p;
   struct in_addr addr;
   allow_t *allow;
 
+  if (!config)
+    return (1);
+
   if (value && !strcasecmp (value, "all"))
   {
     if (sense == ALLOW_ALLOW)
     {
-      browseallow_all = TRUE;
+      config->browseallow_all = TRUE;
       return (0);
     }
     else if (sense == ALLOW_DENY)
     {
-      browsedeny_all = TRUE;
+      config->browsedeny_all = TRUE;
       return (0);
     }
     else
       return (1);
   }
-  
+
   allow = calloc (1, sizeof (allow_t));
   if (allow == NULL)
     return (1);
@@ -12125,10 +12418,7 @@ read_browseallow_value (const char *value, allow_sense_t sense)
     {
       char *endptr;
       unsigned long bits = strtoul (p, &endptr, 10);
-      if (p == endptr)
-	goto fail;
-
-      if (bits > 32)
+      if (p == endptr || bits > 32)
 	goto fail;
 
       // Shifting a 32-bit value by 32 is undefined
@@ -12145,18 +12435,25 @@ read_browseallow_value (const char *value, allow_sense_t sense)
   else
     goto fail;
 
-  cupsArrayAdd (browseallow, allow);
+  cupsArrayAdd (config->browseallow, allow);
   return (0);
 
 fail:
-  allow->type = ALLOW_INVALID;
-  cupsArrayAdd (browseallow, allow);
+  free (allow);
   return (1);
 }
 
 
-static void
-read_configuration (const char *filename)
+/*
+ * 'read_configuration_file()' - Parse CLI -o options and configuration file
+ *                               into a staged configuration_t without mutating
+ *                               active runtime globals.
+ */
+
+static int
+read_configuration_file (const char *filename,
+			 configuration_t *config,
+			 gboolean is_reload)
 {
   cups_file_t *fp;
   int i, linenum = 0;
@@ -12171,124 +12468,128 @@ read_configuration (const char *filename)
   int browse_filter_options, exact_match, err;
   char errbuf[1024];
   cluster_t *cluster = NULL;
+  int parse_errors = 0;
+
+  if (!config)
+    return (-1);
 
   if (!filename)
     filename = CUPS_SERVERROOT "/cups-browsed.conf";
 
-  if ((fp = cupsFileOpen(filename, "r")) == NULL)
+  if ((fp = cupsFileOpen (filename, "r")) == NULL)
   {
-    // Do not return here, there can still be options from the command line
-    debug_printf("unable to open configuration file; "
-		 "using defaults\n");
+    if (is_reload)
+    {
+      debug_printf ("ERROR: Unable to open configuration file '%s' on reload; "
+		    "keeping active configuration.\n", filename);
+      return (-1);
+    }
+    // Do not return on startup, there can still be options from the command line
+    debug_printf ("unable to open configuration file; using defaults\n");
   }
 
   i = 0;
   linenum = -1;
-  // First, we read the option settings supplied on the command line via
-  // "-o ..." in the order given on the command line, then we read the lines
-  // of the configuration file. This means that if there are contradicting
-  // settings on the command line and in the configuration file, the setting
-  // in the configuration file is used.
-  while ((i < cupsArrayCount(command_line_config) &&
-	  (value = cupsArrayIndex(command_line_config, i++)) &&
-	  strncpy(line, value, sizeof(line) - 1) &&
-	  ((strlen(value) > HTTP_MAX_BUFFER-1) ?
-	   line[HTTP_MAX_BUFFER-1] = '\0':  1)) ||
-	 (fp && cupsFileGetConf(fp, line, sizeof(line), &value, &linenum)))
+  while ((i < cupsArrayCount (command_line_config) &&
+	  (value = cupsArrayIndex (command_line_config, i++)) &&
+	  strncpy (line, value, sizeof (line) - 1) &&
+	  ((strlen (value) > HTTP_MAX_BUFFER - 1) ?
+	   line[HTTP_MAX_BUFFER - 1] = '\0' : 1)) ||
+	 (fp && cupsFileGetConf (fp, line, sizeof (line), &value, &linenum)))
   {
     if (linenum < 0)
     {
-      // We are still reading options from the command line ("-o ..."),
-      // separate key (line) and value (value)
       value = line;
-      while (*value && !isspace(*value) && !(*value == '='))
-	value ++;
+      while (*value && !isspace (*value) && !(*value == '='))
+	value++;
       if (*value)
       {
 	*value = '\0';
-	value ++;
-	while (*value && (isspace(*value) || (*value == '=')))
-	  value ++;
+	value++;
+	while (*value && (isspace (*value) || (*value == '=')))
+	  value++;
       }
     }
-    
-    debug_printf("Reading config%s: %s %s\n",
-		 (linenum < 0 ? " (from command line)" : ""), line, value);
-    if (!strcasecmp(line, "DebugLogging") && value)
+
+    debug_printf ("Reading config%s: %s %s\n",
+		  (linenum < 0 ? " (from command line)" : ""), line, value);
+
+    if (!strcasecmp (line, "DebugLogging") && value)
     {
       char *p, *saveptr;
+      config->debug_logfile = 0;
+      config->debug_stderr = 0;
       p = strtok_r (value, delim, &saveptr);
       while (p)
       {
-	if (!strcasecmp(p, "file"))
-	{
-	  if (debug_logfile == 0)
-	  {
-	    debug_logfile = 1;
-	    start_debug_logging();
-	  }
-	}
-	else if (!strcasecmp(p, "stderr"))
-	  debug_stderr = 1;
-	else if (strcasecmp(p, "none"))
-	  debug_printf("Unknown debug logging mode '%s'\n", p);
+	if (!strcasecmp (p, "file"))
+	  config->debug_logfile = 1;
+	else if (!strcasecmp (p, "stderr"))
+	  config->debug_stderr = 1;
+	else if (strcasecmp (p, "none"))
+	  debug_printf ("Unknown debug logging mode '%s'\n", p);
 
 	p = strtok_r (NULL, delim, &saveptr);
       }
     }
-    else if (!strcasecmp(line, "CacheDir") && value)
+    else if (!strcasecmp (line, "CacheDir") && value)
     {
-      if (value[0] != '\0')
-	strncpy(cachedir, value, sizeof(cachedir) - 1);
+      if (!is_reload && value[0] != '\0')
+	strncpy (cachedir, value, sizeof (cachedir) - 1);
+      else if (is_reload)
+	debug_printf ("Ignoring startup-only directive 'CacheDir' on reload.\n");
     }
-    else if (!strcasecmp(line, "LogDir") && value)
+    else if (!strcasecmp (line, "LogDir") && value)
     {
-      if (value[0] != '\0')
-	strncpy(logdir, value, sizeof(logdir) - 1);
+      if (!is_reload && value[0] != '\0')
+	strncpy (logdir, value, sizeof (logdir) - 1);
+      else if (is_reload)
+	debug_printf ("Ignoring startup-only directive 'LogDir' on reload.\n");
     }
-    else if ((!strcasecmp(line, "BrowseProtocols") ||
-	      !strcasecmp(line, "BrowseLocalProtocols") ||
-	      !strcasecmp(line, "BrowseRemoteProtocols")) && value)
+    else if ((!strcasecmp (line, "BrowseProtocols") ||
+	      !strcasecmp (line, "BrowseLocalProtocols") ||
+	      !strcasecmp (line, "BrowseRemoteProtocols")) && value)
     {
       int protocols = 0;
       char *p, *saveptr;
       p = strtok_r (value, delim, &saveptr);
       while (p)
       {
-	if (!strcasecmp(p, "dnssd"))
+	if (!strcasecmp (p, "dnssd"))
 	  protocols |= BROWSE_DNSSD;
-	else if (strcasecmp(p, "none"))
-	  debug_printf("Unknown protocol '%s'\n", p);
+	else if (strcasecmp (p, "none"))
+	  debug_printf ("Unknown protocol '%s'\n", p);
 
 	p = strtok_r (NULL, delim, &saveptr);
       }
 
-      if (!strcasecmp(line, "BrowseLocalProtocols"))
-	BrowseLocalProtocols = protocols;
-      else if (!strcasecmp(line, "BrowseRemoteProtocols"))
-	BrowseRemoteProtocols = protocols;
+      if (!strcasecmp (line, "BrowseLocalProtocols"))
+	config->BrowseLocalProtocols = protocols;
+      else if (!strcasecmp (line, "BrowseRemoteProtocols"))
+	config->BrowseRemoteProtocols = protocols;
       else
-	BrowseLocalProtocols = BrowseRemoteProtocols = protocols;
+	config->BrowseLocalProtocols = config->BrowseRemoteProtocols = protocols;
     }
-    else if (!strcasecmp(line, "BrowsePoll") && value)
+    else if (!strcasecmp (line, "BrowsePoll") && value)
     {
-      browsepoll_t **old = BrowsePoll;
-      BrowsePoll = realloc (BrowsePoll,
-			    (NumBrowsePoll + 1) *
-			    sizeof (browsepoll_t *));
-      if (!BrowsePoll)
+      browsepoll_t **old = config->BrowsePoll;
+      config->BrowsePoll = realloc (config->BrowsePoll,
+				    (config->NumBrowsePoll + 1) *
+				    sizeof (browsepoll_t *));
+      if (!config->BrowsePoll)
       {
-	debug_printf("unable to realloc: ignoring BrowsePoll line\n");
-	BrowsePoll = old;
+	debug_printf ("unable to realloc: ignoring BrowsePoll line\n");
+	config->BrowsePoll = old;
+	parse_errors++;
       }
       else
       {
 	char *colon, *slash;
 	browsepoll_t *b = g_malloc0 (sizeof (browsepoll_t));
-	debug_printf("Adding BrowsePoll server: %s\n", value);
+	debug_printf ("Adding BrowsePoll server: %s\n", value);
 	b->server = strdup (value);
-	b->port = BrowsePort;
-	b->can_subscribe = TRUE; // first assume subscriptions work
+	b->port = config->BrowsePort;
+	b->can_subscribe = TRUE;
 	b->subscription_id = -1;
 	slash = strchr (b->server, '/');
 	if (slash)
@@ -12325,502 +12626,483 @@ read_configuration (const char *filename)
 	else
 	  b->major = 0;
 
-	colon = strchr(b->server, ':');
+	colon = strchr (b->server, ':');
 	if (colon)
 	{
 	  char *endptr;
 	  unsigned long n;
 	  *colon++ = '\0';
-	  n = strtoul(colon, &endptr, 10);
+	  n = strtoul (colon, &endptr, 10);
 	  if (endptr != colon && n < INT_MAX)
 	    b->port = (int)n;
 	}
-	BrowsePoll[NumBrowsePoll ++] = b;
+	config->BrowsePoll[config->NumBrowsePoll++] = b;
       }
     }
-    else if (!strcasecmp(line, "BrowseAllow"))
+    else if (!strcasecmp (line, "BrowseAllow"))
     {
-      if (read_browseallow_value (value, ALLOW_ALLOW))
-	debug_printf ("BrowseAllow value \"%s\" not understood\n",
-		      value);
+      if (read_browseallow_value_config (config, value, ALLOW_ALLOW))
+      {
+	debug_printf ("BrowseAllow value \"%s\" not understood\n", value);
+	if (is_reload)
+	  parse_errors++;
+      }
       else
       {
 	browse_allow_line_found = 1;
 	browse_line_found = 1;
       }
     }
-    else if (!strcasecmp(line, "BrowseDeny"))
+    else if (!strcasecmp (line, "BrowseDeny"))
     {
-      if (read_browseallow_value (value, ALLOW_DENY))
-	debug_printf ("BrowseDeny value \"%s\" not understood\n",
-		      value);
+      if (read_browseallow_value_config (config, value, ALLOW_DENY))
+      {
+	debug_printf ("BrowseDeny value \"%s\" not understood\n", value);
+	if (is_reload)
+	  parse_errors++;
+      }
       else
       {
 	browse_deny_line_found = 1;
 	browse_line_found = 1;
       }
     }
-    else if (!strcasecmp(line, "BrowseOrder") && value)
+    else if (!strcasecmp (line, "BrowseOrder") && value)
     {
-      if (!strncasecmp(value, "Allow", 5) &&
-	  strcasestr(value, "Deny")) // Allow,Deny
+      if (!strncasecmp (value, "Allow", 5) &&
+	  strcasestr (value, "Deny"))
       {
-	browse_order = ORDER_ALLOW_DENY;
+	config->browse_order = ORDER_ALLOW_DENY;
 	browse_order_line_found = 1;
 	browse_line_found = 1;
       }
-      else if (!strncasecmp(value, "Deny", 4) &&
-	       strcasestr(value, "Allow")) // Deny,Allow
+      else if (!strncasecmp (value, "Deny", 4) &&
+	       strcasestr (value, "Allow"))
       {
-	browse_order = ORDER_DENY_ALLOW;
+	config->browse_order = ORDER_DENY_ALLOW;
 	browse_order_line_found = 1;
 	browse_line_found = 1;
       }
       else
-	debug_printf ("BrowseOrder value \"%s\" not understood\n",
-		      value);
+      {
+	debug_printf ("BrowseOrder value \"%s\" not understood\n", value);
+	if (is_reload)
+	  parse_errors++;
+      }
     }
-    else if (!strcasecmp(line, "BrowseFilter") && value)
+    else if (!strcasecmp (line, "BrowseFilter") && value)
     {
       filter = NULL;
       ptr = value;
-      // Skip white space
-      while (*ptr && isspace(*ptr))
-	ptr ++;
-      // Premature line end
+      while (*ptr && isspace (*ptr))
+	ptr++;
       if (!*ptr)
-	goto browse_filter_fail;
+	goto filter_fail;
       filter = calloc (1, sizeof (browse_filter_t));
       if (!filter)
-	goto browse_filter_fail;
+	goto filter_fail;
       browse_filter_options = 1;
       filter->sense = FILTER_MATCH;
       exact_match = 0;
       while (browse_filter_options)
       {
-	if (!strncasecmp(ptr, "NOT", 3) && *(ptr + 3) &&
-	    isspace(*(ptr + 3)))
+	if (!strncasecmp (ptr, "NOT", 3) && *(ptr + 3) &&
+	    isspace (*(ptr + 3)))
 	{
-	  // Accept remote printers where regexp does NOT match or where
-	  // the boolean field is false
 	  filter->sense = FILTER_NOT_MATCH;
 	  ptr += 4;
-	  // Skip white space until next word
-	  while (*ptr && isspace(*ptr))
-	    ptr ++;
-	  // Premature line end without field name
+	  while (*ptr && isspace (*ptr))
+	    ptr++;
 	  if (!*ptr)
-	    goto browse_filter_fail;
+	    goto filter_fail;
 	}
-	else if (!strncasecmp(ptr, "EXACT", 5) && *(ptr + 5) &&
-		 isspace(*(ptr + 5)))
+	else if (!strncasecmp (ptr, "EXACT", 5) && *(ptr + 5) &&
+		 isspace (*(ptr + 5)))
 	{
-	  // Consider the rest of the line after the field name a string which
-	  // has to match the field exactly
 	  exact_match = 1;
 	  ptr += 6;
-	  // Skip white space until next word
-	  while (*ptr && isspace(*ptr))
-	    ptr ++;
-	  // Premature line end without field name
+	  while (*ptr && isspace (*ptr))
+	    ptr++;
 	  if (!*ptr)
-	    goto browse_filter_fail;
+	    goto filter_fail;
 	}
 	else
-	  // No more options, consider next word the name of the field which
-	  // should match the regexp
 	  browse_filter_options = 0;
       }
       start = ptr;
-      while (*ptr && !isspace(*ptr))
-	ptr ++;
+      while (*ptr && !isspace (*ptr))
+	ptr++;
       if (*ptr)
       {
-	// Mark end of the field name
 	*ptr = '\0';
-	// Skip white space until regexp or line end
-	ptr ++;
-	while (*ptr && isspace(*ptr))
-	  ptr ++;
+	ptr++;
+	while (*ptr && isspace (*ptr))
+	  ptr++;
       }
-      filter->field = strdup(start);
+      filter->field = strdup (start);
       if (!*ptr)
       {
-	// Only field name and no regexp is given, so this rule is
-	// about matching a boolean value
 	filter->regexp = NULL;
 	filter->cregexp = NULL;
       }
       else
       {
-	// The rest of the line is the regexp, store and compile it
-	filter->regexp = strdup(ptr);
+	filter->regexp = strdup (ptr);
 	if (!exact_match)
 	{
-	  // Compile the regexp only if the line does not require an exact
-	  // match (using the EXACT option
-	  filter->cregexp = calloc(1, sizeof (regex_t));
-	  if ((err = regcomp(filter->cregexp, filter->regexp,
-			     REG_EXTENDED | REG_ICASE)) != 0)
+	  filter->cregexp = calloc (1, sizeof (regex_t));
+	  if ((err = regcomp (filter->cregexp, filter->regexp,
+			      REG_EXTENDED | REG_ICASE)) != 0)
 	  {
-	    regerror(err, filter->cregexp, errbuf, sizeof(errbuf));
+	    regerror (err, filter->cregexp, errbuf, sizeof (errbuf));
 	    debug_printf ("BrowseFilter line with error in regular expression \"%s\": %s\n",
 			  filter->regexp, errbuf);
-	    goto browse_filter_fail;
+	    goto filter_fail;
 	  }
 	}
 	else
 	  filter->cregexp = NULL;
       }
-      cupsArrayAdd (browsefilter, filter);
+      cupsArrayAdd (config->browsefilter, filter);
       continue;
-    browse_filter_fail:
+    filter_fail:
+      if (is_reload)
+	parse_errors++;
       if (filter)
       {
 	if (filter->field)
-	  free(filter->field);
+	  free (filter->field);
 	if (filter->regexp)
-	  free(filter->regexp);
+	  free (filter->regexp);
 	if (filter->cregexp)
-	  regfree(filter->cregexp);
-	free(filter);
+	{
+	  regfree (filter->cregexp);
+	  free (filter->cregexp);
+	}
+	free (filter);
 	filter = NULL;
       }
     }
-    else if ((!strcasecmp(line, "BrowseInterval") ||
-	      !strcasecmp(line, "BrowseTimeout")) && value)
+    else if ((!strcasecmp (line, "BrowseInterval") ||
+	      !strcasecmp (line, "BrowseTimeout")) && value)
     {
-      int t = atoi(value);
-      // A BrowseInterval of 0 would make browse_poll() run in a busy loop
-      if (t > 0 || (t == 0 && !strcasecmp(line, "BrowseTimeout")))
+      int t = atoi (value);
+      if (t > 0 || (t == 0 && !strcasecmp (line, "BrowseTimeout")))
       {
-	if (!strcasecmp(line, "BrowseInterval"))
-	  BrowseInterval = t;
-	else if (!strcasecmp(line, "BrowseTimeout"))
-	  BrowseTimeout = t;
-
-	debug_printf("Set %s to %d sec.\n",
-		     line, t);
+	if (!strcasecmp (line, "BrowseInterval"))
+	  config->BrowseInterval = t;
+	else if (!strcasecmp (line, "BrowseTimeout"))
+	  config->BrowseTimeout = t;
+	debug_printf ("Set %s to %d sec.\n", line, t);
       }
       else
-	debug_printf("Invalid %s value: %d\n",
-		     line, t);
+      {
+	debug_printf ("Invalid %s value: %d\n", line, t);
+	if (is_reload)
+	  parse_errors++;
+      }
     }
-    else if (!strcasecmp(line, "DNSSDRemovalDelay") && value)
+    else if (!strcasecmp (line, "DNSSDRemovalDelay") && value)
     {
-      int t = atoi(value);
+      int t = atoi (value);
       if (t >= 0)
       {
-	DNSSDRemovalDelay = t;
-	debug_printf("Set DNSSDRemovalDelay to %d sec.\n",
-		     t);
+	config->DNSSDRemovalDelay = t;
+	debug_printf ("Set DNSSDRemovalDelay to %d sec.\n", t);
       }
       else
-	debug_printf("Invalid DNSSDRemovalDelay value: %d\n",
-		     t);
+      {
+	debug_printf ("Invalid DNSSDRemovalDelay value: %d\n", t);
+	if (is_reload)
+	  parse_errors++;
+      }
     }
-    else if (!strcasecmp(line, "DomainSocket") && value)
+    else if (!strcasecmp (line, "DomainSocket") && value)
     {
-      if (value[0] != '\0')
+      if (!is_reload && value[0] != '\0')
       {
 	if (DomainSocket != NULL)
-	  free(DomainSocket);
-	DomainSocket = strdup(value);
+	  free (DomainSocket);
+	DomainSocket = strdup (value);
       }
+      else if (is_reload)
+	debug_printf ("Ignoring startup-only directive 'DomainSocket' on reload.\n");
     }
-    else if ((!strcasecmp(line, "HttpLocalTimeout") ||
-	      !strcasecmp(line, "HttpRemoteTimeout")) && value)
+    else if ((!strcasecmp (line, "HttpLocalTimeout") ||
+	      !strcasecmp (line, "HttpRemoteTimeout")) && value)
     {
-      int t = atoi(value);
+      int t = atoi (value);
       if (t >= 0)
       {
-	if (!strcasecmp(line, "HttpLocalTimeout"))
-	  HttpLocalTimeout = t;
-	else if (!strcasecmp(line, "HttpRemoteTimeout"))
-	  HttpRemoteTimeout = t;
-
-	debug_printf("Set %s to %d sec.\n",
-		     line, t);
+	if (!strcasecmp (line, "HttpLocalTimeout"))
+	  config->HttpLocalTimeout = t;
+	else if (!strcasecmp (line, "HttpRemoteTimeout"))
+	  config->HttpRemoteTimeout = t;
+	debug_printf ("Set %s to %d sec.\n", line, t);
       }
       else
-	debug_printf("Invalid %s value: %d\n",
-		     line, t);
+      {
+	debug_printf ("Invalid %s value: %d\n", line, t);
+	if (is_reload)
+	  parse_errors++;
+      }
     }
-    else if (!strcasecmp(line, "NotifLeaseDuration") && value)
+    else if (!strcasecmp (line, "NotifLeaseDuration") && value)
     {
-      int t = atoi(value);
+      int t = atoi (value);
       if (t >= 300)
       {
-	notify_lease_duration = t;
-	debug_printf("Set %s to %d sec.\n",
-		     line, t);
+	config->notify_lease_duration = t;
+	debug_printf ("Set %s to %d sec.\n", line, t);
       }
       else
-	debug_printf("Invalid %s value: %d\n",
-		     line, t);
+      {
+	debug_printf ("Invalid %s value: %d\n", line, t);
+	if (is_reload)
+	  parse_errors++;
+      }
     }
-    else if (!strcasecmp(line, "HttpMaxRetries") && value)
+    else if (!strcasecmp (line, "HttpMaxRetries") && value)
     {
-      int t = atoi(value);
+      int t = atoi (value);
       if (t > 0)
       {
-	HttpMaxRetries = t;
-
-	debug_printf("Set %s to %d retries.\n",
-		     line, t);
+	config->HttpMaxRetries = t;
+	debug_printf ("Set %s to %d retries.\n", line, t);
       }
       else
-	debug_printf("Invalid %s value: %d\n",
-		     line, t);
+      {
+	debug_printf ("Invalid %s value: %d\n", line, t);
+	if (is_reload)
+	  parse_errors++;
+      }
     }
-    else if (!strcasecmp(line, "DNSSDBasedDeviceURIs") && value)
+    else if (!strcasecmp (line, "DNSSDBasedDeviceURIs") && value)
     {
-      if (!strcasecmp(value, "yes") || !strcasecmp(value, "true") ||
-	  !strcasecmp(value, "on") || !strcasecmp(value, "1"))
-	DNSSDBasedDeviceURIs = 1;
-      else if (!strcasecmp(value, "no") || !strcasecmp(value, "false") ||
-	       !strcasecmp(value, "off") || !strcasecmp(value, "0"))
-	DNSSDBasedDeviceURIs = 0;
+      if (!strcasecmp (value, "yes") || !strcasecmp (value, "true") ||
+	  !strcasecmp (value, "on") || !strcasecmp (value, "1"))
+	config->DNSSDBasedDeviceURIs = 1;
+      else if (!strcasecmp (value, "no") || !strcasecmp (value, "false") ||
+	       !strcasecmp (value, "off") || !strcasecmp (value, "0"))
+	config->DNSSDBasedDeviceURIs = 0;
     }
-    else if (!strcasecmp(line, "IPBasedDeviceURIs") && value)
+    else if (!strcasecmp (line, "IPBasedDeviceURIs") && value)
     {
-      if (!strcasecmp(value, "IPv4") || !strcasecmp(value, "IPv4Only"))
-	IPBasedDeviceURIs = IP_BASED_URIS_IPV4_ONLY;
-      else if (!strcasecmp(value, "IPv6") || !strcasecmp(value, "IPv6Only"))
-	IPBasedDeviceURIs = IP_BASED_URIS_IPV6_ONLY;
-      else if (!strcasecmp(value, "yes") || !strcasecmp(value, "true") ||
-	       !strcasecmp(value, "on") || !strcasecmp(value, "1") ||
-	       !strcasecmp(value, "IP") || !strcasecmp(value, "IPAddress"))
-	IPBasedDeviceURIs = IP_BASED_URIS_ANY;
-      else if (!strcasecmp(value, "no") || !strcasecmp(value, "false") ||
-	       !strcasecmp(value, "off") || !strcasecmp(value, "0") ||
-	       !strcasecmp(value, "Name") || !strcasecmp(value, "HostName"))
-	IPBasedDeviceURIs = IP_BASED_URIS_NO;
+      if (!strcasecmp (value, "IPv4") || !strcasecmp (value, "IPv4Only"))
+	config->IPBasedDeviceURIs = IP_BASED_URIS_IPV4_ONLY;
+      else if (!strcasecmp (value, "IPv6") || !strcasecmp (value, "IPv6Only"))
+	config->IPBasedDeviceURIs = IP_BASED_URIS_IPV6_ONLY;
+      else if (!strcasecmp (value, "yes") || !strcasecmp (value, "true") ||
+	       !strcasecmp (value, "on") || !strcasecmp (value, "1") ||
+	       !strcasecmp (value, "IP") || !strcasecmp (value, "IPAddress"))
+	config->IPBasedDeviceURIs = IP_BASED_URIS_ANY;
+      else if (!strcasecmp (value, "no") || !strcasecmp (value, "false") ||
+	       !strcasecmp (value, "off") || !strcasecmp (value, "0") ||
+	       !strcasecmp (value, "Name") || !strcasecmp (value, "HostName"))
+	config->IPBasedDeviceURIs = IP_BASED_URIS_NO;
     }
-    else if (!strcasecmp(line, "LocalQueueNamingRemoteCUPS") && value)
+    else if (!strcasecmp (line, "LocalQueueNamingRemoteCUPS") && value)
     {
-      if (strcasestr(value, "DNSSD") || strcasestr(value, "DNS-SD"))
-	LocalQueueNamingRemoteCUPS = LOCAL_QUEUE_NAMING_DNSSD;
-      else if (strcasestr(value, "Make") && strcasestr(value, "Model"))
-	LocalQueueNamingRemoteCUPS = LOCAL_QUEUE_NAMING_MAKE_MODEL;
-      else if (strcasestr(value, "Remote") || strcasestr(value, "Name"))
-	LocalQueueNamingRemoteCUPS = LOCAL_QUEUE_NAMING_REMOTE_NAME;
+      if (strcasestr (value, "DNSSD") || strcasestr (value, "DNS-SD"))
+	config->LocalQueueNamingRemoteCUPS = LOCAL_QUEUE_NAMING_DNSSD;
+      else if (strcasestr (value, "Make") && strcasestr (value, "Model"))
+	config->LocalQueueNamingRemoteCUPS = LOCAL_QUEUE_NAMING_MAKE_MODEL;
+      else if (strcasestr (value, "Remote") || strcasestr (value, "Name"))
+	config->LocalQueueNamingRemoteCUPS = LOCAL_QUEUE_NAMING_REMOTE_NAME;
     }
-    else if (!strcasecmp(line, "LocalQueueNamingIPPPrinter") && value)
+    else if (!strcasecmp (line, "LocalQueueNamingIPPPrinter") && value)
     {
-      if (strcasestr(value, "DNSSD") || strcasestr(value, "DNS-SD"))
-	LocalQueueNamingIPPPrinter = LOCAL_QUEUE_NAMING_DNSSD;
-      else if (strcasestr(value, "Make") && strcasestr(value, "Model"))
-	LocalQueueNamingIPPPrinter = LOCAL_QUEUE_NAMING_MAKE_MODEL;
+      if (strcasestr (value, "DNSSD") || strcasestr (value, "DNS-SD"))
+	config->LocalQueueNamingIPPPrinter = LOCAL_QUEUE_NAMING_DNSSD;
+      else if (strcasestr (value, "Make") && strcasestr (value, "Model"))
+	config->LocalQueueNamingIPPPrinter = LOCAL_QUEUE_NAMING_MAKE_MODEL;
     }
-    else if (!strcasecmp(line, "OnlyUnsupportedByCUPS") && value)
+    else if (!strcasecmp (line, "OnlyUnsupportedByCUPS") && value)
     {
-      if (!strcasecmp(value, "yes") || !strcasecmp(value, "true") ||
-	  !strcasecmp(value, "on") || !strcasecmp(value, "1"))
-	OnlyUnsupportedByCUPS = 1;
-      else if (!strcasecmp(value, "no") || !strcasecmp(value, "false") ||
-	       !strcasecmp(value, "off") || !strcasecmp(value, "0"))
-	OnlyUnsupportedByCUPS = 0;
+      if (!strcasecmp (value, "yes") || !strcasecmp (value, "true") ||
+	  !strcasecmp (value, "on") || !strcasecmp (value, "1"))
+	config->OnlyUnsupportedByCUPS = 1;
+      else if (!strcasecmp (value, "no") || !strcasecmp (value, "false") ||
+	       !strcasecmp (value, "off") || !strcasecmp (value, "0"))
+	config->OnlyUnsupportedByCUPS = 0;
     }
-    else if (!strcasecmp(line, "UseCUPSGeneratedPPDs") && value)
+    else if (!strcasecmp (line, "UseCUPSGeneratedPPDs") && value)
     {
-      if (!strcasecmp(value, "yes") || !strcasecmp(value, "true") ||
-	  !strcasecmp(value, "on") || !strcasecmp(value, "1"))
-	UseCUPSGeneratedPPDs = 1;
-      else if (!strcasecmp(value, "no") || !strcasecmp(value, "false") ||
-	       !strcasecmp(value, "off") || !strcasecmp(value, "0"))
-	UseCUPSGeneratedPPDs = 0;
+      if (!strcasecmp (value, "yes") || !strcasecmp (value, "true") ||
+	  !strcasecmp (value, "on") || !strcasecmp (value, "1"))
+	config->UseCUPSGeneratedPPDs = 1;
+      else if (!strcasecmp (value, "no") || !strcasecmp (value, "false") ||
+	       !strcasecmp (value, "off") || !strcasecmp (value, "0"))
+	config->UseCUPSGeneratedPPDs = 0;
     }
-    else if (!strcasecmp(line, "CreateRemoteRawPrinterQueues") && value)
+    else if (!strcasecmp (line, "CreateRemoteRawPrinterQueues") && value)
     {
-      if (!strcasecmp(value, "yes") || !strcasecmp(value, "true") ||
-	  !strcasecmp(value, "on") || !strcasecmp(value, "1"))
-	CreateRemoteRawPrinterQueues = 1;
-      else if (!strcasecmp(value, "no") || !strcasecmp(value, "false") ||
-	       !strcasecmp(value, "off") || !strcasecmp(value, "0"))
-	CreateRemoteRawPrinterQueues = 0;
+      if (!strcasecmp (value, "yes") || !strcasecmp (value, "true") ||
+	  !strcasecmp (value, "on") || !strcasecmp (value, "1"))
+	config->CreateRemoteRawPrinterQueues = 1;
+      else if (!strcasecmp (value, "no") || !strcasecmp (value, "false") ||
+	       !strcasecmp (value, "off") || !strcasecmp (value, "0"))
+	config->CreateRemoteRawPrinterQueues = 0;
     }
-    else if (!strcasecmp(line, "CreateRemoteCUPSPrinterQueues") && value)
+    else if (!strcasecmp (line, "CreateRemoteCUPSPrinterQueues") && value)
     {
-      if (!strcasecmp(value, "yes") || !strcasecmp(value, "true") ||
-	  !strcasecmp(value, "on") || !strcasecmp(value, "1"))
-	CreateRemoteCUPSPrinterQueues = 1;
-      else if (!strcasecmp(value, "no") || !strcasecmp(value, "false") ||
-	       !strcasecmp(value, "off") || !strcasecmp(value, "0"))
-	CreateRemoteCUPSPrinterQueues = 0;
+      if (!strcasecmp (value, "yes") || !strcasecmp (value, "true") ||
+	  !strcasecmp (value, "on") || !strcasecmp (value, "1"))
+	config->CreateRemoteCUPSPrinterQueues = 1;
+      else if (!strcasecmp (value, "no") || !strcasecmp (value, "false") ||
+	       !strcasecmp (value, "off") || !strcasecmp (value, "0"))
+	config->CreateRemoteCUPSPrinterQueues = 0;
     }
-    else if (!strcasecmp(line, "CreateIPPPrinterQueues") && value)
+    else if (!strcasecmp (line, "CreateIPPPrinterQueues") && value)
     {
-      if (!strcasecmp(value, "all") ||
-	  !strcasecmp(value, "yes") || !strcasecmp(value, "true") ||
-	  !strcasecmp(value, "on") || !strcasecmp(value, "1"))
-	CreateIPPPrinterQueues = IPP_PRINTERS_ALL;
-      else if (!strcasecmp(value, "no") || !strcasecmp(value, "false") ||
-	       !strcasecmp(value, "off") || !strcasecmp(value, "0"))
-	CreateIPPPrinterQueues = IPP_PRINTERS_NO;
-      else if (strcasestr(value, "local") || strcasestr(value, "usb"))
-	CreateIPPPrinterQueues = IPP_PRINTERS_LOCAL_ONLY;
-      else if (strcasestr(value, "driver") && strcasestr(value, "less"))
-	CreateIPPPrinterQueues = IPP_PRINTERS_DRIVERLESS;
-      else if (strcasestr(value, "every") || strcasestr(value, "pwg"))
-	CreateIPPPrinterQueues = IPP_PRINTERS_PWGRASTER;
-      else if (strcasestr(value, "apple") || strcasestr(value, "air"))
-	CreateIPPPrinterQueues = IPP_PRINTERS_APPLERASTER;
-      else if (strcasestr(value, "pclm") || strcasestr(value, "pcl-m"))
-	CreateIPPPrinterQueues = IPP_PRINTERS_PCLM;
-      else if (strcasestr(value, "pdf"))
-	CreateIPPPrinterQueues = IPP_PRINTERS_PDF;
+      if (!strcasecmp (value, "all") ||
+	  !strcasecmp (value, "yes") || !strcasecmp (value, "true") ||
+	  !strcasecmp (value, "on") || !strcasecmp (value, "1"))
+	config->CreateIPPPrinterQueues = IPP_PRINTERS_ALL;
+      else if (!strcasecmp (value, "no") || !strcasecmp (value, "false") ||
+	       !strcasecmp (value, "off") || !strcasecmp (value, "0"))
+	config->CreateIPPPrinterQueues = IPP_PRINTERS_NO;
+      else if (strcasestr (value, "local") || strcasestr (value, "usb"))
+	config->CreateIPPPrinterQueues = IPP_PRINTERS_LOCAL_ONLY;
+      else if (strcasestr (value, "driver") && strcasestr (value, "less"))
+	config->CreateIPPPrinterQueues = IPP_PRINTERS_DRIVERLESS;
+      else if (strcasestr (value, "every") || strcasestr (value, "pwg"))
+	config->CreateIPPPrinterQueues = IPP_PRINTERS_PWGRASTER;
+      else if (strcasestr (value, "apple") || strcasestr (value, "air"))
+	config->CreateIPPPrinterQueues = IPP_PRINTERS_APPLERASTER;
+      else if (strcasestr (value, "pclm") || strcasestr (value, "pcl-m"))
+	config->CreateIPPPrinterQueues = IPP_PRINTERS_PCLM;
+      else if (strcasestr (value, "pdf"))
+	config->CreateIPPPrinterQueues = IPP_PRINTERS_PDF;
     }
-    else if (!strcasecmp(line, "NewIPPPrinterQueuesShared") && value)
+    else if (!strcasecmp (line, "NewIPPPrinterQueuesShared") && value)
     {
-      if (!strcasecmp(value, "yes") || !strcasecmp(value, "true") ||
-	  !strcasecmp(value, "on") || !strcasecmp(value, "1"))
-	NewIPPPrinterQueuesShared = 1;
-      else if (!strcasecmp(value, "no") || !strcasecmp(value, "false") ||
-	       !strcasecmp(value, "off") || !strcasecmp(value, "0"))
-	NewIPPPrinterQueuesShared = 0;
+      if (!strcasecmp (value, "yes") || !strcasecmp (value, "true") ||
+	  !strcasecmp (value, "on") || !strcasecmp (value, "1"))
+	config->NewIPPPrinterQueuesShared = 1;
+      else if (!strcasecmp (value, "no") || !strcasecmp (value, "false") ||
+	       !strcasecmp (value, "off") || !strcasecmp (value, "0"))
+	config->NewIPPPrinterQueuesShared = 0;
     }
-    else if(!strcasecmp(line, "DebugLogFileSize") && value)
+    else if (!strcasecmp (line, "DebugLogFileSize") && value)
     {
-      int val = atoi(value);
-      if (val <= 0)
-        DebugLogFileSize = 0;
-      else
-	DebugLogFileSize = val;
+      int val = atoi (value);
+      config->DebugLogFileSize = (val <= 0) ? 0 : (unsigned int)val;
     }
-    else if (!strcasecmp(line, "AllowResharingRemoteCUPSPrinters") && value)
+    else if (!strcasecmp (line, "AllowResharingRemoteCUPSPrinters") && value)
     {
-      if (!strcasecmp(value, "yes") || !strcasecmp(value, "true") ||
-	  !strcasecmp(value, "on") || !strcasecmp(value, "1"))
-	AllowResharingRemoteCUPSPrinters = 1;
-      else if (!strcasecmp(value, "no") || !strcasecmp(value, "false") ||
-	       !strcasecmp(value, "off") || !strcasecmp(value, "0"))
-	AllowResharingRemoteCUPSPrinters = 0;
+      if (!strcasecmp (value, "yes") || !strcasecmp (value, "true") ||
+	  !strcasecmp (value, "on") || !strcasecmp (value, "1"))
+	config->AllowResharingRemoteCUPSPrinters = 1;
+      else if (!strcasecmp (value, "no") || !strcasecmp (value, "false") ||
+	       !strcasecmp (value, "off") || !strcasecmp (value, "0"))
+	config->AllowResharingRemoteCUPSPrinters = 0;
     }
-    else if (!strcasecmp(line, "NewBrowsePollQueuesShared") && value)
+    else if (!strcasecmp (line, "NewBrowsePollQueuesShared") && value)
     {
-      if (!strcasecmp(value, "yes") || !strcasecmp(value, "true") ||
-	  !strcasecmp(value, "on") || !strcasecmp(value, "1"))
-	NewBrowsePollQueuesShared = 1;
-      else if (!strcasecmp(value, "no") || !strcasecmp(value, "false") ||
-	       !strcasecmp(value, "off") || !strcasecmp(value, "0"))
-	NewBrowsePollQueuesShared = 0;
+      if (!strcasecmp (value, "yes") || !strcasecmp (value, "true") ||
+	  !strcasecmp (value, "on") || !strcasecmp (value, "1"))
+	config->NewBrowsePollQueuesShared = 1;
+      else if (!strcasecmp (value, "no") || !strcasecmp (value, "false") ||
+	       !strcasecmp (value, "off") || !strcasecmp (value, "0"))
+	config->NewBrowsePollQueuesShared = 0;
     }
-    else if (!strcasecmp(line, "KeepGeneratedQueuesOnShutdown") && value)
+    else if (!strcasecmp (line, "KeepGeneratedQueuesOnShutdown") && value)
     {
-      if (!strcasecmp(value, "yes") || !strcasecmp(value, "true") ||
-	  !strcasecmp(value, "on") || !strcasecmp(value, "1"))
-	KeepGeneratedQueuesOnShutdown = 1;
-      else if (!strcasecmp(value, "no") || !strcasecmp(value, "false") ||
-	       !strcasecmp(value, "off") || !strcasecmp(value, "0"))
-	KeepGeneratedQueuesOnShutdown = 0;
+      if (!strcasecmp (value, "yes") || !strcasecmp (value, "true") ||
+	  !strcasecmp (value, "on") || !strcasecmp (value, "1"))
+	config->KeepGeneratedQueuesOnShutdown = 1;
+      else if (!strcasecmp (value, "no") || !strcasecmp (value, "false") ||
+	       !strcasecmp (value, "off") || !strcasecmp (value, "0"))
+	config->KeepGeneratedQueuesOnShutdown = 0;
     }
-    else if (!strcasecmp(line, "AutoClustering") && value)
+    else if (!strcasecmp (line, "AutoClustering") && value)
     {
-      if (!strcasecmp(value, "yes") || !strcasecmp(value, "true") ||
-	  !strcasecmp(value, "on") || !strcasecmp(value, "1"))
-	AutoClustering = 1;
-      else if (!strcasecmp(value, "no") || !strcasecmp(value, "false") ||
-	       !strcasecmp(value, "off") || !strcasecmp(value, "0"))
-	AutoClustering = 0;
+      if (!strcasecmp (value, "yes") || !strcasecmp (value, "true") ||
+	  !strcasecmp (value, "on") || !strcasecmp (value, "1"))
+	config->AutoClustering = 1;
+      else if (!strcasecmp (value, "no") || !strcasecmp (value, "false") ||
+	       !strcasecmp (value, "off") || !strcasecmp (value, "0"))
+	config->AutoClustering = 0;
     }
-    else if (!strcasecmp(line, "FrequentNetifUpdate") && value)
+    else if (!strcasecmp (line, "FrequentNetifUpdate") && value)
     {
-      if (!strcasecmp(value, "yes") || !strcasecmp(value, "true") ||
-	  !strcasecmp(value, "on") || !strcasecmp(value, "1"))
-	FrequentNetifUpdate = 1;
-      else if (!strcasecmp(value, "no") || !strcasecmp(value, "false") ||
-	       !strcasecmp(value, "off") || !strcasecmp(value, "0"))
-	FrequentNetifUpdate = 0;
+      if (!strcasecmp (value, "yes") || !strcasecmp (value, "true") ||
+	  !strcasecmp (value, "on") || !strcasecmp (value, "1"))
+	config->FrequentNetifUpdate = 1;
+      else if (!strcasecmp (value, "no") || !strcasecmp (value, "false") ||
+	       !strcasecmp (value, "off") || !strcasecmp (value, "0"))
+	config->FrequentNetifUpdate = 0;
     }
-    else if (!strcasecmp(line, "Cluster") && value)
+    else if (!strcasecmp (line, "Cluster") && value)
     {
       cluster = NULL;
       ptr = value;
       ptr2 = NULL;
-      // Skip white space
-      while (*ptr && isspace(*ptr))
-	ptr ++;
-      // Premature line end
+      while (*ptr && isspace (*ptr))
+	ptr++;
       if (!*ptr)
-	goto cluster_fail;
-      // Find the local queue name for the cluster
+	goto cluster_cfg_fail;
       start = ptr;
-      while (*ptr && !isspace(*ptr) && *ptr != ':')
-	ptr ++;
+      while (*ptr && !isspace (*ptr) && *ptr != ':')
+	ptr++;
       if (*ptr)
       {
-	// Mark end of the local queue name
 	*ptr = '\0';
-	// Skip colon and white space until next word or line end
-	ptr ++;
-	while (*ptr && (isspace(*ptr) || *ptr == ':'))
-	  ptr ++;
+	ptr++;
+	while (*ptr && (isspace (*ptr) || *ptr == ':'))
+	  ptr++;
       }
-      // Empty queue name
-      if (strlen(start) <= 0)
-	goto cluster_fail;
-      // Clean queue name
-      ptr2 = remove_bad_chars(start, 0);
-      // Check whether we have already a cluster with this name
-      for (cluster = cupsArrayFirst(clusters);
+      if (strlen (start) <= 0)
+	goto cluster_cfg_fail;
+      ptr2 = remove_bad_chars (start, 0);
+      for (cluster = cupsArrayFirst (config->clusters);
 	   cluster;
-	   cluster = cupsArrayNext(clusters))
-	if (!strcasecmp(ptr2, cluster->local_queue_name))
+	   cluster = cupsArrayNext (config->clusters))
+	if (!strcasecmp (ptr2, cluster->local_queue_name))
 	{
-	  debug_printf("Duplicate cluster with queue name \"%s\".\n",
-		       ptr2);
+	  debug_printf ("Duplicate cluster with queue name \"%s\".\n", ptr2);
 	  cluster = NULL;
-	  goto cluster_fail;
+	  goto cluster_cfg_fail;
 	}
-      // Create the new cluster definition
       cluster = calloc (1, sizeof (cluster_t));
-      if (!cluster) goto
-		      cluster_fail;
+      if (!cluster)
+	goto cluster_cfg_fail;
       cluster->local_queue_name = ptr2;
-      cluster->members = cupsArrayNew(NULL, NULL);
+      cluster->members = cupsArrayNew (NULL, NULL);
       ptr2 = NULL;
       if (!*ptr)
       {
-	// Only local queue name given, so assume this name as the only
-	// member name (only remote queues with this name match)
-	cupsArrayAdd(cluster->members,
-		     remove_bad_chars(cluster->local_queue_name, 2));
+	cupsArrayAdd (cluster->members,
+		      remove_bad_chars (cluster->local_queue_name, 2));
       }
       else
       {
-	// The rest of the line lists one or more member queue names
 	while (*ptr)
 	{
 	  start = ptr;
-	  while (*ptr && !isspace(*ptr))
-	    ptr ++;
+	  while (*ptr && !isspace (*ptr))
+	    ptr++;
 	  if (*ptr)
 	  {
-	    // Mark end of the current word
 	    *ptr = '\0';
-	    // Skip white space until next word or line end
-	    ptr ++;
-	    while (*ptr && isspace(*ptr))
-	      ptr ++;
+	    ptr++;
+	    while (*ptr && isspace (*ptr))
+	      ptr++;
 	  }
-	  // Add member queue name to the list
-	  if (strlen(start) > 0)
-	    cupsArrayAdd(cluster->members, remove_bad_chars(start, 2));
+	  if (strlen (start) > 0)
+	    cupsArrayAdd (cluster->members, remove_bad_chars (start, 2));
 	}
       }
-      cupsArrayAdd (clusters, cluster);
-      if (ptr2 != NULL)
-      {
-        free(ptr2);
-        ptr2 = NULL;
-      }
+      cupsArrayAdd (config->clusters, cluster);
       continue;
-    cluster_fail:
+    cluster_cfg_fail:
+      if (is_reload)
+	parse_errors++;
       if (cluster)
       {
 	if (cluster->local_queue_name)
-	  free(cluster->local_queue_name);
+	  free (cluster->local_queue_name);
 	if (cluster->members)
 	{
 	  while ((ptr = cupsArrayFirst (cluster->members)) != NULL)
@@ -12830,164 +13112,493 @@ read_configuration (const char *filename)
 	  }
 	  cupsArrayDelete (cluster->members);
 	}
-	free(cluster);
-        cluster = NULL;
+	free (cluster);
+	cluster = NULL;
       }
       if (ptr2 != NULL)
       {
-        free(ptr2);
-        ptr2 = NULL;
+	free (ptr2);
+	ptr2 = NULL;
       }
     }
-    else if (!strcasecmp(line, "LoadBalancing") && value)
+    else if (!strcasecmp (line, "LoadBalancing") && value)
     {
-      if (!strncasecmp(value, "QueueOnClient", 13))
-	LoadBalancingType = QUEUE_ON_CLIENT;
-      else if (!strncasecmp(value, "QueueOnServers", 14))
-	LoadBalancingType = QUEUE_ON_SERVERS;
+      if (!strncasecmp (value, "QueueOnClient", 13))
+	config->LoadBalancingType = QUEUE_ON_CLIENT;
+      else if (!strncasecmp (value, "QueueOnServers", 14))
+	config->LoadBalancingType = QUEUE_ON_SERVERS;
     }
-    else if (!strcasecmp(line, "DefaultOptions") && value)
+    else if (!strcasecmp (line, "DefaultOptions") && value)
     {
-      if (DefaultOptions == NULL && strlen(value) > 0)
-	DefaultOptions = strdup(value);
+      if (config->DefaultOptions)
+      {
+	free (config->DefaultOptions);
+	config->DefaultOptions = NULL;
+      }
+      if (strlen (value) > 0)
+	config->DefaultOptions = strdup (value);
     }
-    else if (!strcasecmp(line, "AutoShutdown") && value)
+    else if (!strcasecmp (line, "AutoShutdown") && value)
     {
       char *p, *saveptr;
       p = strtok_r (value, delim, &saveptr);
       while (p)
       {
-	if (!strcasecmp(p, "On") || !strcasecmp(p, "Yes") ||
-	    !strcasecmp(p, "True") || !strcasecmp(p, "1"))
-	{
-	  autoshutdown = 1;
-	  debug_printf("Turning on auto shutdown mode.\n");
-	}
-	else if (!strcasecmp(p, "Off") || !strcasecmp(p, "No") ||
-		 !strcasecmp(p, "False") || !strcasecmp(p, "0"))
-	{
-	  autoshutdown = 0;
-	  debug_printf("Turning off auto shutdown mode (permanent mode).\n");
-	}
-	else if (!strcasecmp(p, "avahi"))
-	{
-	  autoshutdown_avahi = 1;
-	  debug_printf("Turning on auto shutdown control by appearing and disappearing of the Avahi server.\n");
-	}
-	else if (strcasecmp(p, "none"))
-	  debug_printf("Unknown mode '%s'\n", p);
+	if (!strcasecmp (p, "On") || !strcasecmp (p, "Yes") ||
+	    !strcasecmp (p, "True") || !strcasecmp (p, "1"))
+	  config->autoshutdown = 1;
+	else if (!strcasecmp (p, "Off") || !strcasecmp (p, "No") ||
+		 !strcasecmp (p, "False") || !strcasecmp (p, "0"))
+	  config->autoshutdown = 0;
+	else if (!strcasecmp (p, "avahi"))
+	  config->autoshutdown_avahi = 1;
+	else if (strcasecmp (p, "none"))
+	  debug_printf ("Unknown mode '%s'\n", p);
 	p = strtok_r (NULL, delim, &saveptr);
       }
     }
-    else if (!strcasecmp(line, "AutoShutdownTimeout") && value)
+    else if (!strcasecmp (line, "AutoShutdownTimeout") && value)
     {
-      int t = atoi(value);
+      int t = atoi (value);
       if (t >= 0)
-      {
-	autoshutdown_timeout = t;
-	debug_printf("Set auto shutdown timeout to %d sec.\n",
-		     t);
-      }
+	config->autoshutdown_timeout = t;
       else
-	debug_printf("Invalid auto shutdown timeout value: %d\n",
-		     t);
+      {
+	debug_printf ("Invalid auto shutdown timeout value: %d\n", t);
+	if (is_reload)
+	  parse_errors++;
+      }
     }
-    else if (!strcasecmp(line, "AutoShutdownOn") && value)
+    else if (!strcasecmp (line, "AutoShutdownOn") && value)
     {
       int success = 0;
-      if (!strncasecmp(value, "no", 2))
+      if (!strncasecmp (value, "no", 2))
       {
-	if (strcasestr(value + 2, "queue"))
+	if (strcasestr (value + 2, "queue"))
 	{
-	  autoshutdown_on = NO_QUEUES;
+	  config->autoshutdown_on = NO_QUEUES;
 	  success = 1;
 	}
-	else if (strcasestr(value + 2, "job"))
+	else if (strcasestr (value + 2, "job"))
 	{
-	  autoshutdown_on = NO_JOBS;
+	  config->autoshutdown_on = NO_JOBS;
 	  success = 1;
 	}
       }
-      if (success)
-	debug_printf("Set auto shutdown inactivity type to no %s.\n",
-		     autoshutdown_on == NO_QUEUES ? "queues" : "jobs");
-      else
-	debug_printf("Invalid auto shutdown inactivity type value: %s\n",
-		     value);
+      if (!success)
+      {
+	debug_printf ("Invalid auto shutdown inactivity type value: %s\n",
+		      value);
+	if (is_reload)
+	  parse_errors++;
+      }
     }
-    else if (!strcasecmp(line, "UpdateCUPSQueuesMaxPerCall") && value)
+    else if (!strcasecmp (line, "UpdateCUPSQueuesMaxPerCall") && value)
     {
-      int n = atoi(value);
+      int n = atoi (value);
       if (n >= 0)
-      {
-	update_cups_queues_max_per_call = n;
-	if (n > 0)
-	  debug_printf("Set maximum of CUPS queue updates per call of update_cups_queues() to %d.\n",
-		       n);
-	else
-	  debug_printf("Do not limit the number of CUPS queue updates per call of update_cups_queues().\n");
-      }
+	config->update_cups_queues_max_per_call = n;
       else
-	debug_printf("Invalid value for maximum number of CUPS queue updates per call of update_cups_queues(): %d\n",
-		     n);
+      {
+	debug_printf ("Invalid UpdateCUPSQueuesMaxPerCall value: %d\n", n);
+	if (is_reload)
+	  parse_errors++;
+      }
     }
-    else if (!strcasecmp(line, "PauseBetweenCUPSQueueUpdates") && value)
+    else if (!strcasecmp (line, "PauseBetweenCUPSQueueUpdates") && value)
     {
-      int t = atoi(value);
+      int t = atoi (value);
       if (t >= 0)
-      {
-	pause_between_cups_queue_updates = t;
-	debug_printf("Set pause between calls of update_cups_queues() to %d sec.\n",
-		     t);
-      }
+	config->pause_between_cups_queue_updates = t;
       else
-	debug_printf("Invalid value for pause between calls of update_cups_queues(): %d\n",
-		     t);
+      {
+	debug_printf ("Invalid PauseBetweenCUPSQueueUpdates value: %d\n", t);
+	if (is_reload)
+	  parse_errors++;
+      }
     }
-    else if (!strcasecmp(line, "BrowseOptionsUpdate") && value)
+    else if (!strcasecmp (line, "BrowseOptionsUpdate") && value)
     {
-      if (!strcasecmp(value, "None"))
-        method = NONE;
-      else if (!strcasecmp(value, "Static"))
-        method = STATIC;
-      else if (!strcasecmp(value, "Dynamic"))
-        method = DYNAMIC;
+      if (!strcasecmp (value, "None"))
+	config->method = NONE;
+      else if (!strcasecmp (value, "Static"))
+	config->method = STATIC;
+      else if (!strcasecmp (value, "Dynamic"))
+	config->method = DYNAMIC;
     }
   }
 
   if (browse_line_found == 0)
   {
-    // No "Browse..." lines at all
-    browseallow_all = 1;
-    browse_order = ORDER_DENY_ALLOW;
-    debug_printf("No \"Browse...\" line at all, accept all servers (\"BrowseOrder Deny,Allow\").\n");
+    config->browseallow_all = 1;
+    config->browse_order = ORDER_DENY_ALLOW;
+    debug_printf ("No \"Browse...\" line at all, accept all servers (\"BrowseOrder Deny,Allow\").\n");
   }
   else if (browse_order_line_found == 0)
   {
-    // No "BrowseOrder" line
     if (browse_allow_line_found == 0)
-    {
-      // Only "BrowseDeny" lines
-      browse_order = ORDER_DENY_ALLOW;
-      debug_printf("No \"BrowseOrder\" line and only \"BrowseDeny\" lines, accept all except what matches the \"BrowseDeny\" lines  (\"BrowseOrder Deny,Allow\").\n");
-    }
+      config->browse_order = ORDER_DENY_ALLOW;
     else if (browse_deny_line_found == 0)
-    {
-      // Only "BrowseAllow" lines
-      browse_order = ORDER_ALLOW_DENY;
-      debug_printf("No \"BrowseOrder\" line and only \"BrowseAllow\" lines, deny all except what matches the \"BrowseAllow\" lines  (\"BrowseOrder Allow,Deny\").\n");
-    }
+      config->browse_order = ORDER_ALLOW_DENY;
     else
-    {
-      // Default for "BrowseOrder"
-      browse_order = ORDER_DENY_ALLOW;
-      debug_printf("No \"BrowseOrder\" line, use \"BrowseOrder Deny,Allow\" as default.\n");
-    }
+      config->browse_order = ORDER_DENY_ALLOW;
   }
 
   if (fp)
-    cupsFileClose(fp);
+    cupsFileClose (fp);
+
+  return (parse_errors > 0 ? -1 : 0);
 }
+
+
+/*
+ * 'validate_configuration()' - Validate a staged configuration_t before
+ *                              applying it to active runtime state.
+ */
+
+static int
+validate_configuration (const configuration_t *config)
+{
+  browse_filter_t *filter;
+  cluster_t *cluster;
+  size_t i;
+
+  if (!config)
+    return (-1);
+
+  if (!config->browseallow || !config->browsefilter || !config->clusters)
+    return (-1);
+
+  if (config->BrowseInterval == 0)
+  {
+    debug_printf ("Validation failed: BrowseInterval must be > 0\n");
+    return (-1);
+  }
+
+  if (config->HttpMaxRetries == 0)
+  {
+    debug_printf ("Validation failed: HttpMaxRetries must be > 0\n");
+    return (-1);
+  }
+
+  if (config->notify_lease_duration < 300)
+  {
+    debug_printf ("Validation failed: NotifLeaseDuration must be >= 300\n");
+    return (-1);
+  }
+
+  for (filter = cupsArrayFirst (config->browsefilter);
+       filter;
+       filter = cupsArrayNext (config->browsefilter))
+  {
+    if (!filter->field || filter->field[0] == '\0')
+    {
+      debug_printf ("Validation failed: BrowseFilter missing field name\n");
+      return (-1);
+    }
+  }
+
+  for (cluster = cupsArrayFirst (config->clusters);
+       cluster;
+       cluster = cupsArrayNext (config->clusters))
+  {
+    if (!cluster->local_queue_name || cluster->local_queue_name[0] == '\0' ||
+	!cluster->members || cupsArrayCount (cluster->members) == 0)
+    {
+      debug_printf ("Validation failed: invalid Cluster definition\n");
+      return (-1);
+    }
+  }
+
+  for (i = 0; i < config->NumBrowsePoll; i++)
+  {
+    if (!config->BrowsePoll || !config->BrowsePoll[i] ||
+	!config->BrowsePoll[i]->server ||
+	config->BrowsePoll[i]->server[0] == '\0' ||
+	config->BrowsePoll[i]->port <= 0)
+    {
+      debug_printf ("Validation failed: invalid BrowsePoll entry\n");
+      return (-1);
+    }
+  }
+
+  return (0);
+}
+
+
+/*
+ * 'apply_configuration()' - Atomically swap validated configuration_t into
+ *                           active runtime state and reconcile resources.
+ */
+
+static void
+apply_configuration (configuration_t *config,
+		     gboolean is_reload)
+{
+  cups_array_t *old_browseallow;
+  cups_array_t *old_browsefilter;
+  cups_array_t *old_clusters;
+  browsepoll_t **old_browsepoll;
+  size_t old_num_browsepoll;
+  char *old_default_options;
+  allow_t *allow;
+  browse_filter_t *filter;
+  cluster_t *cluster;
+  char *member;
+  size_t i;
+
+  if (!config)
+    return;
+
+  if (is_reload)
+  {
+    // Cancel active BrowsePoll timers and subscriptions before swapping
+    if (BrowsePoll)
+    {
+      for (i = 0; i < NumBrowsePoll; i++)
+      {
+	if (BrowsePoll[i])
+	{
+	  if (BrowsePoll[i]->timer_id)
+	  {
+	    g_source_remove (BrowsePoll[i]->timer_id);
+	    BrowsePoll[i]->timer_id = 0;
+	  }
+	  if (BrowsePoll[i]->can_subscribe &&
+	      BrowsePoll[i]->subscription_id != -1)
+	    browse_poll_cancel_subscription (BrowsePoll[i]);
+	}
+      }
+    }
+  }
+
+  pthread_rwlock_wrlock (&lock);
+
+  old_browseallow = browseallow;
+  browseallow = config->browseallow;
+  config->browseallow = NULL;
+  browseallow_all = config->browseallow_all;
+  browsedeny_all = config->browsedeny_all;
+  browse_order = config->browse_order;
+
+  old_browsefilter = browsefilter;
+  browsefilter = config->browsefilter;
+  config->browsefilter = NULL;
+
+  old_clusters = clusters;
+  clusters = config->clusters;
+  config->clusters = NULL;
+
+  old_browsepoll = BrowsePoll;
+  old_num_browsepoll = NumBrowsePoll;
+  BrowsePoll = config->BrowsePoll;
+  NumBrowsePoll = config->NumBrowsePoll;
+  config->BrowsePoll = NULL;
+  config->NumBrowsePoll = 0;
+
+  old_default_options = DefaultOptions;
+  DefaultOptions = config->DefaultOptions;
+  config->DefaultOptions = NULL;
+
+  BrowsePort = config->BrowsePort;
+  BrowseLocalProtocols = config->BrowseLocalProtocols;
+  BrowseRemoteProtocols = config->BrowseRemoteProtocols;
+  BrowseInterval = config->BrowseInterval;
+  BrowseTimeout = config->BrowseTimeout;
+  DNSSDRemovalDelay = config->DNSSDRemovalDelay;
+  HttpLocalTimeout = config->HttpLocalTimeout;
+  HttpRemoteTimeout = config->HttpRemoteTimeout;
+  HttpMaxRetries = config->HttpMaxRetries;
+  notify_lease_duration = config->notify_lease_duration;
+  DNSSDBasedDeviceURIs = config->DNSSDBasedDeviceURIs;
+  IPBasedDeviceURIs = config->IPBasedDeviceURIs;
+  LocalQueueNamingRemoteCUPS = config->LocalQueueNamingRemoteCUPS;
+  LocalQueueNamingIPPPrinter = config->LocalQueueNamingIPPPrinter;
+  OnlyUnsupportedByCUPS = config->OnlyUnsupportedByCUPS;
+  UseCUPSGeneratedPPDs = config->UseCUPSGeneratedPPDs;
+  CreateRemoteRawPrinterQueues = config->CreateRemoteRawPrinterQueues;
+  CreateRemoteCUPSPrinterQueues = config->CreateRemoteCUPSPrinterQueues;
+  CreateIPPPrinterQueues = config->CreateIPPPrinterQueues;
+  NewIPPPrinterQueuesShared = config->NewIPPPrinterQueuesShared;
+  NewBrowsePollQueuesShared = config->NewBrowsePollQueuesShared;
+  AllowResharingRemoteCUPSPrinters = config->AllowResharingRemoteCUPSPrinters;
+  KeepGeneratedQueuesOnShutdown = config->KeepGeneratedQueuesOnShutdown;
+  AutoClustering = config->AutoClustering;
+  LoadBalancingType = config->LoadBalancingType;
+  FrequentNetifUpdate = config->FrequentNetifUpdate;
+  method = config->method;
+  update_cups_queues_max_per_call = config->update_cups_queues_max_per_call;
+  pause_between_cups_queue_updates = config->pause_between_cups_queue_updates;
+  autoshutdown = config->autoshutdown;
+  autoshutdown_avahi = config->autoshutdown_avahi;
+  autoshutdown_timeout = config->autoshutdown_timeout;
+  autoshutdown_on = config->autoshutdown_on;
+  DebugLogFileSize = config->DebugLogFileSize;
+
+  pthread_rwlock_unlock (&lock);
+
+  // Free superseded active collections outside the lock
+  if (old_browseallow)
+  {
+    while ((allow = cupsArrayFirst (old_browseallow)) != NULL)
+    {
+      cupsArrayRemove (old_browseallow, allow);
+      free (allow);
+    }
+    cupsArrayDelete (old_browseallow);
+  }
+
+  if (old_browsefilter)
+  {
+    while ((filter = cupsArrayFirst (old_browsefilter)) != NULL)
+    {
+      cupsArrayRemove (old_browsefilter, filter);
+      if (filter->field)
+	free (filter->field);
+      if (filter->regexp)
+	free (filter->regexp);
+      if (filter->cregexp)
+      {
+	regfree (filter->cregexp);
+	free (filter->cregexp);
+      }
+      free (filter);
+    }
+    cupsArrayDelete (old_browsefilter);
+  }
+
+  if (old_clusters)
+  {
+    while ((cluster = cupsArrayFirst (old_clusters)) != NULL)
+    {
+      cupsArrayRemove (old_clusters, cluster);
+      if (cluster->local_queue_name)
+	free (cluster->local_queue_name);
+      if (cluster->members)
+      {
+	while ((member = cupsArrayFirst (cluster->members)) != NULL)
+	{
+	  cupsArrayRemove (cluster->members, member);
+	  free (member);
+	}
+	cupsArrayDelete (cluster->members);
+      }
+      free (cluster);
+    }
+    cupsArrayDelete (old_clusters);
+  }
+
+  if (old_browsepoll)
+  {
+    for (i = 0; i < old_num_browsepoll; i++)
+    {
+      if (old_browsepoll[i])
+      {
+	if (old_browsepoll[i]->server)
+	  free (old_browsepoll[i]->server);
+	if (old_browsepoll[i]->printers)
+	  g_list_free_full (old_browsepoll[i]->printers,
+			    browsepoll_printer_free);
+	g_free (old_browsepoll[i]);
+      }
+    }
+    free (old_browsepoll);
+  }
+
+  if (old_default_options)
+    free (old_default_options);
+
+  // Reconcile logging and runtime timers
+  debug_stderr = config->debug_stderr;
+  if (is_reload)
+  {
+    if (config->debug_logfile && !debug_logfile)
+    {
+      debug_logfile = 1;
+      start_debug_logging ();
+    }
+    else if (!config->debug_logfile && debug_logfile)
+    {
+      debug_logfile = 0;
+      stop_debug_logging ();
+    }
+
+    if (BrowsePoll)
+    {
+      for (i = 0; i < NumBrowsePoll; i++)
+      {
+	debug_printf ("Reloaded BrowsePoll %s every %ds\n",
+		      BrowsePoll[i]->server, BrowseInterval);
+	BrowsePoll[i]->timer_id = g_idle_add (browse_poll, BrowsePoll[i]);
+      }
+    }
+
+    recheck_timer ();
+  }
+  else
+  {
+    debug_logfile = config->debug_logfile;
+  }
+}
+
+
+/*
+ * 'reload_configuration_callback()' - GLib main-context callback for SIGHUP
+ *                                     to safely reload configuration.
+ */
+
+static gboolean
+reload_configuration_callback (gpointer user_data)
+{
+  static gboolean reload_in_progress = FALSE;
+  configuration_t new_cfg;
+
+  (void)user_data;
+
+  if (terminating || in_shutdown)
+    return (G_SOURCE_REMOVE);
+
+  if (reload_in_progress)
+  {
+    debug_printf ("SIGHUP received while configuration reload is already in progress; ignoring.\n");
+    return (G_SOURCE_CONTINUE);
+  }
+
+  reload_in_progress = TRUE;
+  debug_printf ("Caught SIGHUP, reloading configuration...\n");
+
+  if (configuration_init (&new_cfg) != 0)
+  {
+    debug_printf ("ERROR: Failed to initialize temporary configuration on SIGHUP; keeping active configuration.\n");
+    configuration_free (&new_cfg, TRUE);
+    reload_in_progress = FALSE;
+    return (G_SOURCE_CONTINUE);
+  }
+
+  if (read_configuration_file (alt_config_file, &new_cfg, TRUE) != 0)
+  {
+    debug_printf ("ERROR: Failed to read/parse configuration on SIGHUP; keeping active configuration.\n");
+    configuration_free (&new_cfg, TRUE);
+    reload_in_progress = FALSE;
+    return (G_SOURCE_CONTINUE);
+  }
+
+  if (validate_configuration (&new_cfg) != 0)
+  {
+    debug_printf ("ERROR: Configuration validation failed on SIGHUP; keeping active configuration.\n");
+    configuration_free (&new_cfg, TRUE);
+    reload_in_progress = FALSE;
+    return (G_SOURCE_CONTINUE);
+  }
+
+  apply_configuration (&new_cfg, TRUE);
+  configuration_free (&new_cfg, TRUE);
+  debug_printf ("Configuration reload completed successfully.\n");
+
+  reload_in_progress = FALSE;
+  return (G_SOURCE_CONTINUE);
+}
+
 
 
 static void
@@ -13279,8 +13890,20 @@ main(int argc, char*argv[])
 
   debug_printf("cups-browsed version "VERSION" starting.\n");
   
-  // Read in cups-browsed.conf
-  read_configuration (alt_config_file);
+  // Read in cups-browsed.conf into staged configuration and apply
+  {
+    configuration_t startup_cfg;
+    if (configuration_init (&startup_cfg) != 0)
+    {
+      debug_printf ("ERROR: Failed to initialize startup configuration.\n");
+      goto fail;
+    }
+    read_configuration_file (alt_config_file, &startup_cfg, FALSE);
+    if (validate_configuration (&startup_cfg) != 0)
+      debug_printf ("WARNING: Startup configuration validation reported issues; applying anyway.\n");
+    apply_configuration (&startup_cfg, FALSE);
+    configuration_free (&startup_cfg, TRUE);
+  }
 
   // Set the paths of the auxiliary files
   if (cachedir[0] == '\0')
@@ -13507,6 +14130,9 @@ main(int argc, char*argv[])
 
   // Run the main loop
   gmainloop = g_main_loop_new (NULL, FALSE);
+#if !defined(_WIN32) && GLIB_CHECK_VERSION(2, 30, 0)
+  g_unix_signal_add (SIGHUP, reload_configuration_callback, NULL);
+#endif
   recheck_timer ();
 
   if (BrowsePoll)
@@ -13518,7 +14144,7 @@ main(int argc, char*argv[])
     {
       debug_printf ("will browse poll %s every %ds\n",
 		    BrowsePoll[index]->server, BrowseInterval);
-      g_idle_add (browse_poll, BrowsePoll[index]);
+      BrowsePoll[index]->timer_id = g_idle_add (browse_poll, BrowsePoll[index]);
     }
   }
 
@@ -13612,6 +14238,11 @@ fail:
 	 index < NumBrowsePoll;
 	 index++)
     {
+      if (BrowsePoll[index]->timer_id)
+      {
+	g_source_remove (BrowsePoll[index]->timer_id);
+	BrowsePoll[index]->timer_id = 0;
+      }
       if (BrowsePoll[index]->can_subscribe &&
 	  BrowsePoll[index]->subscription_id != -1)
 	browse_poll_cancel_subscription (BrowsePoll[index]);
@@ -13619,7 +14250,7 @@ fail:
       free (BrowsePoll[index]->server);
       g_list_free_full (BrowsePoll[index]->printers,
 			browsepoll_printer_free);
-      free (BrowsePoll[index]);
+      g_free (BrowsePoll[index]);
     }
 
     free (BrowsePoll);
