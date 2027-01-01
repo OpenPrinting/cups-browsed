@@ -35,8 +35,12 @@
 #include <pthread.h>
 
 #include <glib.h>
-#if !defined(_WIN32) && GLIB_CHECK_VERSION(2, 30, 0)
-#  include <glib-unix.h>
+#if !defined(_WIN32)
+#  ifdef GLIB_CHECK_VERSION
+#    if GLIB_CHECK_VERSION(2, 30, 0)
+#      include <glib-unix.h>
+#    endif
+#  endif
 #endif
 #ifdef __linux__
 #  include <stdint.h>
@@ -104,7 +108,7 @@
 #define DEFAULT_LOGDIR "/var/log/cups"
 #define LOCAL_DEFAULT_PRINTER_FILE "/cups-browsed-local-default-printer"
 #define REMOTE_DEFAULT_PRINTER_FILE "/cups-browsed-remote-default-printer"
-#define SAVE_OPTIONS_FILE "/cups-browsed-options-%s"
+#define SAVE_OPTIONS_FILE "/cups-browsed-options-"
 #define DEBUG_LOG_FILE "/cups-browsed_log"
 #define DEBUG_LOG_FILE_2 "/cups-browsed_previous_logs"
 
@@ -5392,7 +5396,7 @@ record_printer_options(const char *printer)
     return (0);
   }
 
-  snprintf(filename, sizeof(filename), save_options_file,
+  snprintf(filename, sizeof(filename), "%s%s", save_options_file,
 	   printer);
 
   debug_printf("Recording printer options for %s to %s\n",
@@ -5546,7 +5550,7 @@ load_printer_options(const char *printer,
     return (0);
 
   // Prepare reading file with saved option settings
-  snprintf(filename, sizeof(filename), save_options_file,
+  snprintf(filename, sizeof(filename), "%s%s", save_options_file,
 	   printer);
 
   debug_printf("Loading saved printer options for %s from %s\n",
@@ -12349,15 +12353,11 @@ configuration_free (configuration_t *config,
     while ((filter = cupsArrayFirst (config->browsefilter)) != NULL)
     {
       cupsArrayRemove (config->browsefilter, filter);
-      if (filter->field)
-	free (filter->field);
-      if (filter->regexp)
-	free (filter->regexp);
+      free (filter->field);
+      free (filter->regexp);
       if (filter->cregexp)
-      {
 	regfree (filter->cregexp);
-	free (filter->cregexp);
-      }
+      free (filter->cregexp);
       free (filter);
     }
     cupsArrayDelete (config->browsefilter);
@@ -12369,8 +12369,7 @@ configuration_free (configuration_t *config,
     while ((cluster = cupsArrayFirst (config->clusters)) != NULL)
     {
       cupsArrayRemove (config->clusters, cluster);
-      if (cluster->local_queue_name)
-	free (cluster->local_queue_name);
+      free (cluster->local_queue_name);
       if (cluster->members)
       {
 	while ((member = cupsArrayFirst (cluster->members)) != NULL)
@@ -12394,8 +12393,7 @@ configuration_free (configuration_t *config,
       {
 	if (config->BrowsePoll[i])
 	{
-	  if (config->BrowsePoll[i]->server)
-	    free (config->BrowsePoll[i]->server);
+	  free (config->BrowsePoll[i]->server);
 	  if (config->BrowsePoll[i]->printers)
 	    g_list_free_full (config->BrowsePoll[i]->printers,
 			      browsepoll_printer_free);
@@ -12516,7 +12514,11 @@ fail:
 /*
  * 'read_configuration_file()' - Parse CLI -o options and configuration file
  *                               into a staged configuration_t without mutating
- *                               active runtime globals.
+ *                               active runtime globals. Startup-only settings,
+ *                               browse policy, discovery, queue behavior, and
+ *                               operational controls are handled in separate
+ *                               directive groups below. Reload errors are
+ *                               counted so invalid staged state is not applied.
  */
 
 static int
@@ -12537,6 +12539,7 @@ read_configuration_file (const char *filename,
   int browse_filter_options, exact_match, err;
   char errbuf[1024];
   cluster_t *cluster = NULL;
+  cluster_t *existing_cluster;
   int parse_errors = 0;
 
   if (!config)
@@ -12560,14 +12563,12 @@ read_configuration_file (const char *filename,
   i = 0;
   linenum = -1;
   while ((i < cupsArrayCount (command_line_config) &&
-	  (value = cupsArrayIndex (command_line_config, i++)) &&
-	  strncpy (line, value, sizeof (line) - 1) &&
-	  ((strlen (value) > HTTP_MAX_BUFFER - 1) ?
-	   line[HTTP_MAX_BUFFER - 1] = '\0' : 1)) ||
+	  (value = cupsArrayIndex (command_line_config, i++))) ||
 	 (fp && cupsFileGetConf (fp, line, sizeof (line), &value, &linenum)))
   {
     if (linenum < 0)
     {
+      snprintf (line, sizeof (line), "%s", value);
       value = line;
       while (*value && !isspace (*value) && !(*value == '='))
 	value++;
@@ -12583,6 +12584,7 @@ read_configuration_file (const char *filename,
     debug_printf ("Reading config%s: %s %s\n",
 		  (linenum < 0 ? " (from command line)" : ""), line, value);
 
+    // Logging and discovery protocol directives.
     if (!strcasecmp (line, "DebugLogging") && value)
     {
       char *p, *saveptr;
@@ -12639,6 +12641,7 @@ read_configuration_file (const char *filename,
       else
 	config->BrowseLocalProtocols = config->BrowseRemoteProtocols = protocols;
     }
+    // Remote polling and access policy determine which printers are visible.
     else if (!strcasecmp (line, "BrowsePoll") && value)
     {
       browsepoll_t **old = config->BrowsePoll;
@@ -12736,6 +12739,7 @@ read_configuration_file (const char *filename,
 	browse_line_found = 1;
       }
     }
+    // Infer a default ordering only when the configuration omitted one.
     else if (!strcasecmp (line, "BrowseOrder") && value)
     {
       if (!strncasecmp (value, "Allow", 5) &&
@@ -12759,6 +12763,7 @@ read_configuration_file (const char *filename,
 	  parse_errors++;
       }
     }
+    // Filters and timing controls configure discovery behavior.
     else if (!strcasecmp (line, "BrowseFilter") && value)
     {
       filter = NULL;
@@ -12839,19 +12844,16 @@ read_configuration_file (const char *filename,
 	parse_errors++;
       if (filter)
       {
-	if (filter->field)
-	  free (filter->field);
-	if (filter->regexp)
-	  free (filter->regexp);
+	free (filter->field);
+	free (filter->regexp);
 	if (filter->cregexp)
-	{
 	  regfree (filter->cregexp);
-	  free (filter->cregexp);
-	}
+	free (filter->cregexp);
 	free (filter);
 	filter = NULL;
       }
     }
+    // Timeouts and retry limits are validated before the staged config applies.
     else if ((!strcasecmp (line, "BrowseInterval") ||
 	      !strcasecmp (line, "BrowseTimeout")) && value)
     {
@@ -12890,8 +12892,7 @@ read_configuration_file (const char *filename,
     {
       if (!is_reload && value[0] != '\0')
       {
-	if (DomainSocket != NULL)
-	  free (DomainSocket);
+	free (DomainSocket);
 	DomainSocket = strdup (value);
       }
       else if (is_reload)
@@ -12946,6 +12947,7 @@ read_configuration_file (const char *filename,
 	  parse_errors++;
       }
     }
+    // Naming and URI choices control how discovered printers are represented.
     else if (!strcasecmp (line, "DNSSDBasedDeviceURIs") && value)
     {
       if (!strcasecmp (value, "yes") || !strcasecmp (value, "true") ||
@@ -12955,6 +12957,7 @@ read_configuration_file (const char *filename,
 	       !strcasecmp (value, "off") || !strcasecmp (value, "0"))
 	config->DNSSDBasedDeviceURIs = 0;
     }
+    // Prefer explicit IP-family and queue-naming policy over discovered names.
     else if (!strcasecmp (line, "IPBasedDeviceURIs") && value)
     {
       if (!strcasecmp (value, "IPv4") || !strcasecmp (value, "IPv4Only"))
@@ -13004,6 +13007,7 @@ read_configuration_file (const char *filename,
 	       !strcasecmp (value, "off") || !strcasecmp (value, "0"))
 	config->UseCUPSGeneratedPPDs = 0;
     }
+    // Queue creation and sharing directives apply to newly discovered queues.
     else if (!strcasecmp (line, "CreateRemoteRawPrinterQueues") && value)
     {
       if (!strcasecmp (value, "yes") || !strcasecmp (value, "true") ||
@@ -13044,6 +13048,7 @@ read_configuration_file (const char *filename,
       else if (strcasestr (value, "pdf"))
 	config->CreateIPPPrinterQueues = IPP_PRINTERS_PDF;
     }
+    // Sharing and shutdown-preservation settings affect newly created queues.
     else if (!strcasecmp (line, "NewIPPPrinterQueuesShared") && value)
     {
       if (!strcasecmp (value, "yes") || !strcasecmp (value, "true") ||
@@ -13103,6 +13108,7 @@ read_configuration_file (const char *filename,
 	       !strcasecmp (value, "off") || !strcasecmp (value, "0"))
 	config->FrequentNetifUpdate = 0;
     }
+    // Clustering and load-balancing directives are staged with queue policy.
     else if (!strcasecmp (line, "Cluster") && value)
     {
       cluster = NULL;
@@ -13125,13 +13131,12 @@ read_configuration_file (const char *filename,
       if (strlen (start) <= 0)
 	goto cluster_cfg_fail;
       ptr2 = remove_bad_chars (start, 0);
-      for (cluster = cupsArrayFirst (config->clusters);
-	   cluster;
-	   cluster = cupsArrayNext (config->clusters))
-	if (!strcasecmp (ptr2, cluster->local_queue_name))
+      for (existing_cluster = cupsArrayFirst (config->clusters);
+	   existing_cluster;
+	   existing_cluster = cupsArrayNext (config->clusters))
+	if (!strcasecmp (ptr2, existing_cluster->local_queue_name))
 	{
 	  debug_printf ("Duplicate cluster with queue name \"%s\".\n", ptr2);
-	  cluster = NULL;
 	  goto cluster_cfg_fail;
 	}
       cluster = calloc (1, sizeof (cluster_t));
@@ -13170,8 +13175,7 @@ read_configuration_file (const char *filename,
 	parse_errors++;
       if (cluster)
       {
-	if (cluster->local_queue_name)
-	  free (cluster->local_queue_name);
+	free (cluster->local_queue_name);
 	if (cluster->members)
 	{
 	  while ((ptr = cupsArrayFirst (cluster->members)) != NULL)
@@ -13197,6 +13201,7 @@ read_configuration_file (const char *filename,
       else if (!strncasecmp (value, "QueueOnServers", 14))
 	config->LoadBalancingType = QUEUE_ON_SERVERS;
     }
+    // Replace staged defaults rather than mutating the active runtime setting.
     else if (!strcasecmp (line, "DefaultOptions") && value)
     {
       if (config->DefaultOptions)
@@ -13207,6 +13212,7 @@ read_configuration_file (const char *filename,
       if (strlen (value) > 0)
 	config->DefaultOptions = strdup (value);
     }
+    // Shutdown and update controls are independent of printer discovery policy.
     else if (!strcasecmp (line, "AutoShutdown") && value)
     {
       char *p, *saveptr;
@@ -13297,6 +13303,7 @@ read_configuration_file (const char *filename,
     }
   }
 
+  // Preserve the established permissive behavior when no Browse policy exists.
   if (browse_line_found == 0)
   {
     config->browseallow_all = 1;
@@ -13313,6 +13320,7 @@ read_configuration_file (const char *filename,
       config->browse_order = ORDER_DENY_ALLOW;
   }
 
+  // Close the config stream and report reload parse errors to the caller.
   if (fp)
     cupsFileClose (fp);
 
@@ -13441,6 +13449,7 @@ apply_configuration (configuration_t *config,
     }
   }
 
+  // Transfer ownership of the staged collections while holding the runtime lock.
   pthread_rwlock_wrlock (&lock);
 
   old_browseallow = browseallow;
@@ -13506,7 +13515,7 @@ apply_configuration (configuration_t *config,
 
   pthread_rwlock_unlock (&lock);
 
-  // Free superseded active collections outside the lock
+  // Free superseded active collections outside the lock after ownership swaps.
   if (old_browseallow)
   {
     while ((allow = cupsArrayFirst (old_browseallow)) != NULL)
@@ -13522,15 +13531,11 @@ apply_configuration (configuration_t *config,
     while ((filter = cupsArrayFirst (old_browsefilter)) != NULL)
     {
       cupsArrayRemove (old_browsefilter, filter);
-      if (filter->field)
-	free (filter->field);
-      if (filter->regexp)
-	free (filter->regexp);
+      free (filter->field);
+      free (filter->regexp);
       if (filter->cregexp)
-      {
 	regfree (filter->cregexp);
-	free (filter->cregexp);
-      }
+      free (filter->cregexp);
       free (filter);
     }
     cupsArrayDelete (old_browsefilter);
@@ -13541,8 +13546,7 @@ apply_configuration (configuration_t *config,
     while ((cluster = cupsArrayFirst (old_clusters)) != NULL)
     {
       cupsArrayRemove (old_clusters, cluster);
-      if (cluster->local_queue_name)
-	free (cluster->local_queue_name);
+      free (cluster->local_queue_name);
       if (cluster->members)
       {
 	while ((member = cupsArrayFirst (cluster->members)) != NULL)
@@ -13557,14 +13561,14 @@ apply_configuration (configuration_t *config,
     cupsArrayDelete (old_clusters);
   }
 
+  // Retire prior BrowsePoll entries after they are detached from active state.
   if (old_browsepoll)
   {
     for (i = 0; i < old_num_browsepoll; i++)
     {
       if (old_browsepoll[i])
       {
-	if (old_browsepoll[i]->server)
-	  free (old_browsepoll[i]->server);
+	free (old_browsepoll[i]->server);
 	if (old_browsepoll[i]->printers)
 	  g_list_free_full (old_browsepoll[i]->printers,
 			    browsepoll_printer_free);
@@ -13574,10 +13578,9 @@ apply_configuration (configuration_t *config,
     free (old_browsepoll);
   }
 
-  if (old_default_options)
-    free (old_default_options);
+  free (old_default_options);
 
-  // Reconcile logging and runtime timers
+  // Reconcile logging and runtime timers with the newly applied configuration.
   debug_stderr = config->debug_stderr;
   if (is_reload)
   {
@@ -14199,8 +14202,12 @@ main(int argc, char*argv[])
 
   // Run the main loop
   gmainloop = g_main_loop_new (NULL, FALSE);
-#if !defined(_WIN32) && GLIB_CHECK_VERSION(2, 30, 0)
+#if !defined(_WIN32)
+#  ifdef GLIB_CHECK_VERSION
+#    if GLIB_CHECK_VERSION(2, 30, 0)
   g_unix_signal_add (SIGHUP, reload_configuration_callback, NULL);
+#    endif
+#  endif
 #endif
   recheck_timer ();
 
