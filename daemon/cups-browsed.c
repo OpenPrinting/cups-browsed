@@ -554,6 +554,7 @@ static remote_printer_t *deleted_master = NULL;
 static int terminating = 0; // received SIGTERM, ignore callbacks,
                             // break loops
 static int in_shutdown = 0;
+static int cups_answers = 0; // On shutdown: local CUPS answers requests
 static int autoshutdown = 0;
 static int autoshutdown_avahi = 0;
 static int autoshutdown_timeout = 30;
@@ -1128,6 +1129,7 @@ get_number_of_jobs(http_t       *http,      // I - Connection to server
                                             //     CUPS_WHICHJOBS_COMPLETED
 {
   int     n;                              // Number of jobs
+  int     malformed;                      // Saw job group without valid job-id
   ipp_t   *request,                       // IPP Request
           *response;                      // IPP Response
   ipp_attribute_t *attr;                  // Current attribute
@@ -1171,9 +1173,17 @@ get_number_of_jobs(http_t       *http,      // I - Connection to server
 		NULL, attrs);
 
   // Do the request and get back a response...
-  n = 0;
+  n = -1;
+  malformed = 0;
   if ((response = cupsDoRequest(http, request, "/")) != NULL)
   {
+    if (ippGetStatusCode(response) > IPP_STATUS_OK_EVENTS_COMPLETE)
+    {
+      ippDelete(response);
+      return (-1);
+    }
+
+    n = 0;
     for (attr = ippFirstAttribute(response); attr;
 	 attr = ippNextAttribute(response))
     {
@@ -1196,6 +1206,7 @@ get_number_of_jobs(http_t       *http,      // I - Connection to server
       // See if we have everything needed
       if (!id)
       {
+	malformed = 1;
 	if (!attr)
 	  break;
 	else
@@ -1211,7 +1222,7 @@ get_number_of_jobs(http_t       *http,      // I - Connection to server
     ippDelete(response);
   }
 
-  if (n == 0)
+  if (n == 0 && malformed)
     return (-1);
   else
     return (n);
@@ -4738,6 +4749,28 @@ renew_subscription_timeout (gpointer userdata)
 }
 
 
+// Check whether the local CUPS answers requests. When CUPS has crashed,
+// systemd stops us before it starts CUPS again. As it keeps the socket of
+// CUPS open, we can still connect then, but do not get an answer.
+static int
+local_cups_answers (void)
+{
+  http_t *http;
+  ipp_t *response;
+
+  if ((http = http_connect_local()) == NULL)
+    return (0);
+
+  response = cupsDoRequest(http, ippNewRequest(IPP_OP_CUPS_GET_DEFAULT), "/");
+  httpClose(http);
+  if (!response)
+    return (0);
+
+  ippDelete(response);
+  return (1);
+}
+
+
 static void
 cancel_subscription (int id)
 {
@@ -4748,7 +4781,7 @@ cancel_subscription (int id)
   if (id <= 0)
     return;
 
-  if (terminating)
+  if (terminating && !cups_answers)
   {
     debug_printf("Skipping subscription cancel during forced shutdown.\n");
     return;
@@ -7959,7 +7992,7 @@ create_queue(void* arg)
     }
   }
 
-  if (!p || p->status != STATUS_TO_BE_CREATED)
+  if (terminating || !p || p->status != STATUS_TO_BE_CREATED)
   {
     pthread_rwlock_unlock(&lock);
     free(a->uri);
@@ -9066,7 +9099,8 @@ static gboolean
 update_cups_queues(gpointer unused)
 {
 
-  if (terminating)
+  // On shutdown we only come here to remove the queues
+  if (terminating && (!cups_answers || KeepGeneratedQueuesOnShutdown))
   {
     debug_printf("update_cups_queues: terminating, skipping.\n");
     return (FALSE);
@@ -11860,7 +11894,7 @@ browse_poll_cancel_subscription (browsepoll_t *context)
   ipp_t *request, *response = NULL;
   http_t *http;
 
-  if (terminating)
+  if (terminating && (!cups_answers || context != local_printers_context))
   {
     debug_printf("cups-browsed [BrowsePoll %s:%d]: skipping cancel during "
 		 "forced shutdown\n", context->server, context->port);
@@ -14251,10 +14285,22 @@ fail:
 
   // Clean up things
 
+  // Resolver threads use local_printers and local_printers_context, which
+  // we free below. Wait for a running one and keep the others out until we
+  // exit.
+  pthread_rwlock_wrlock(&resolvelock);
+
   in_shutdown = 1;
-  
+  if (terminating)
+    cups_answers = local_cups_answers();
+
   if (proxy)
     g_object_unref (proxy);
+
+  // Wait for a running create_queue() and keep the lock until we exit, so that
+  // no other thread uses the printer entries which we free now
+  if (cups_answers && !KeepGeneratedQueuesOnShutdown)
+    pthread_rwlock_wrlock(&lock);
 
   // Remove all queues which we have set up
   if (KeepGeneratedQueuesOnShutdown == 0)
