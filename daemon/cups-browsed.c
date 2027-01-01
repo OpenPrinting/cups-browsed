@@ -2393,7 +2393,9 @@ get_staplelocation(ipp_t *printer_attributes)
       value = ippGetInteger(attr, i);
       name  = ippEnumString("finishings", value);
       if (!strncmp(name, "staple-", 7) || !strncmp(name, "bind-", 5) ||
-	  !strncmp(name, "edge-stitch-", 12) || !strcmp(name, "saddle-stitch"))
+	  !strncmp(name, "edge-stitch-", 12) || !strcmp(name, "saddle-stitch") ||
+	  !strcmp(name, "staple") || !strcmp(name, "bind") ||
+	  !strcmp(name, "edge-stitch"))
         if ((name = finishing_ppd_keyword(value)) != NULL &&
 	    !cupsArrayFind(staplelocation, (void*)name))
           cupsArrayAdd(staplelocation, (void*)name);
@@ -2485,7 +2487,8 @@ get_punchmedia(ipp_t *printer_attributes)
     {
       value = ippGetInteger(attr, i);
       name  = ippEnumString("finishings", value);
-      if (!strncmp(name, "cups-punch-", 11) || !strncmp(name, "punch-", 6))
+      if (!strncmp(name, "cups-punch-", 11) || !strncmp(name, "punch-", 6) ||
+	  !strcmp(name, "punch"))
         if ((name = finishing_ppd_keyword(value)) != NULL &&
 	    !cupsArrayFind(punchmedia, (void*)name))
           cupsArrayAdd(punchmedia, (void*)name);
