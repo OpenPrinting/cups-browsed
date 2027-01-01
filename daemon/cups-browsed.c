@@ -585,7 +585,9 @@ static int FrequentNetifUpdate = 0;
 static browse_options_update_t method = NONE;
 
 static int debug_stderr = 0;
+static int debug_stderr_cli = 0;
 static int debug_logfile = 0;
+static int debug_logfile_cli = 0;
 static FILE *lfp = NULL;
 
 static char cachedir[1024];
@@ -12552,25 +12554,32 @@ read_configuration_file (const char *filename,
 	      !strcasecmp (line, "BrowseLocalProtocols") ||
 	      !strcasecmp (line, "BrowseRemoteProtocols")) && value)
     {
-      int protocols = 0;
-      char *p, *saveptr;
-      p = strtok_r (value, delim, &saveptr);
-      while (p)
+      if (is_reload)
       {
-	if (!strcasecmp (p, "dnssd"))
-	  protocols |= BROWSE_DNSSD;
-	else if (strcasecmp (p, "none"))
-	  debug_printf ("Unknown protocol '%s'\n", p);
-
-	p = strtok_r (NULL, delim, &saveptr);
+	debug_printf ("Ignoring startup-only directive '%s' on reload.\n", line);
       }
-
-      if (!strcasecmp (line, "BrowseLocalProtocols"))
-	config->BrowseLocalProtocols = protocols;
-      else if (!strcasecmp (line, "BrowseRemoteProtocols"))
-	config->BrowseRemoteProtocols = protocols;
       else
-	config->BrowseLocalProtocols = config->BrowseRemoteProtocols = protocols;
+      {
+	int protocols = 0;
+	char *p, *saveptr;
+	p = strtok_r (value, delim, &saveptr);
+	while (p)
+	{
+	  if (!strcasecmp (p, "dnssd"))
+	    protocols |= BROWSE_DNSSD;
+	  else if (strcasecmp (p, "none"))
+	    debug_printf ("Unknown protocol '%s'\n", p);
+
+	  p = strtok_r (NULL, delim, &saveptr);
+	}
+
+	if (!strcasecmp (line, "BrowseLocalProtocols"))
+	  config->BrowseLocalProtocols = protocols;
+	else if (!strcasecmp (line, "BrowseRemoteProtocols"))
+	  config->BrowseRemoteProtocols = protocols;
+	else
+	  config->BrowseLocalProtocols = config->BrowseRemoteProtocols = protocols;
+      }
     }
     // Remote polling and access policy determine which printers are visible.
     else if (!strcasecmp (line, "BrowsePoll") && value)
@@ -13146,57 +13155,70 @@ read_configuration_file (const char *filename,
     // Shutdown and update controls are independent of printer discovery policy.
     else if (!strcasecmp (line, "AutoShutdown") && value)
     {
-      char *p, *saveptr;
-      p = strtok_r (value, delim, &saveptr);
-      while (p)
+      if (is_reload)
       {
-	if (!strcasecmp (p, "On") || !strcasecmp (p, "Yes") ||
-	    !strcasecmp (p, "True") || !strcasecmp (p, "1"))
-	  config->autoshutdown = 1;
-	else if (!strcasecmp (p, "Off") || !strcasecmp (p, "No") ||
-		 !strcasecmp (p, "False") || !strcasecmp (p, "0"))
-	  config->autoshutdown = 0;
-	else if (!strcasecmp (p, "avahi"))
-	  config->autoshutdown_avahi = 1;
-	else if (strcasecmp (p, "none"))
-	  debug_printf ("Unknown mode '%s'\n", p);
-	p = strtok_r (NULL, delim, &saveptr);
+	debug_printf ("Ignoring startup-only directive 'AutoShutdown' on reload.\n");
+      }
+      else
+      {
+	char *p, *saveptr;
+	p = strtok_r (value, delim, &saveptr);
+	while (p)
+	{
+	  if (!strcasecmp (p, "On") || !strcasecmp (p, "Yes") ||
+	      !strcasecmp (p, "True") || !strcasecmp (p, "1"))
+	    config->autoshutdown = 1;
+	  else if (!strcasecmp (p, "Off") || !strcasecmp (p, "No") ||
+		   !strcasecmp (p, "False") || !strcasecmp (p, "0"))
+	    config->autoshutdown = 0;
+	  else if (!strcasecmp (p, "avahi"))
+	    config->autoshutdown_avahi = 1;
+	  else if (strcasecmp (p, "none"))
+	    debug_printf ("Unknown mode '%s'\n", p);
+	  p = strtok_r (NULL, delim, &saveptr);
+	}
       }
     }
     else if (!strcasecmp (line, "AutoShutdownTimeout") && value)
     {
-      int t = atoi (value);
-      if (t >= 0)
-	config->autoshutdown_timeout = t;
+      if (is_reload)
+      {
+	debug_printf ("Ignoring startup-only directive 'AutoShutdownTimeout' on reload.\n");
+      }
       else
       {
-	debug_printf ("Invalid auto shutdown timeout value: %d\n", t);
-	if (is_reload)
-	  parse_errors++;
+	int t = atoi (value);
+	if (t >= 0)
+	  config->autoshutdown_timeout = t;
+	else
+	  debug_printf ("Invalid auto shutdown timeout value: %d\n", t);
       }
     }
     else if (!strcasecmp (line, "AutoShutdownOn") && value)
     {
-      int success = 0;
-      if (!strncasecmp (value, "no", 2))
+      if (is_reload)
       {
-	if (strcasestr (value + 2, "queue"))
-	{
-	  config->autoshutdown_on = NO_QUEUES;
-	  success = 1;
-	}
-	else if (strcasestr (value + 2, "job"))
-	{
-	  config->autoshutdown_on = NO_JOBS;
-	  success = 1;
-	}
+	debug_printf ("Ignoring startup-only directive 'AutoShutdownOn' on reload.\n");
       }
-      if (!success)
+      else
       {
-	debug_printf ("Invalid auto shutdown inactivity type value: %s\n",
-		      value);
-	if (is_reload)
-	  parse_errors++;
+	int success = 0;
+	if (!strncasecmp (value, "no", 2))
+	{
+	  if (strcasestr (value + 2, "queue"))
+	  {
+	    config->autoshutdown_on = NO_QUEUES;
+	    success = 1;
+	  }
+	  else if (strcasestr (value + 2, "job"))
+	  {
+	    config->autoshutdown_on = NO_JOBS;
+	    success = 1;
+	  }
+	}
+	if (!success)
+	  debug_printf ("Invalid auto shutdown inactivity type value: %s\n",
+			value);
       }
     }
     else if (!strcasecmp (line, "UpdateCUPSQueuesMaxPerCall") && value)
@@ -13380,7 +13402,9 @@ apply_configuration (configuration_t *config,
     }
   }
 
-  // Transfer ownership of the staged collections while holding the runtime lock.
+  // Transfer ownership of the staged collections while holding resolvelock
+  // before lock (matching resolve_callback()'s lock acquisition order).
+  pthread_rwlock_wrlock (&resolvelock);
   pthread_rwlock_wrlock (&lock);
 
   old_browseallow = browseallow;
@@ -13409,9 +13433,16 @@ apply_configuration (configuration_t *config,
   DefaultOptions = config->DefaultOptions;
   config->DefaultOptions = NULL;
 
-  BrowsePort = config->BrowsePort;
-  BrowseLocalProtocols = config->BrowseLocalProtocols;
-  BrowseRemoteProtocols = config->BrowseRemoteProtocols;
+  if (!is_reload)
+  {
+    BrowsePort = config->BrowsePort;
+    BrowseLocalProtocols = config->BrowseLocalProtocols;
+    BrowseRemoteProtocols = config->BrowseRemoteProtocols;
+    autoshutdown = config->autoshutdown;
+    autoshutdown_avahi = config->autoshutdown_avahi;
+    autoshutdown_timeout = config->autoshutdown_timeout;
+    autoshutdown_on = config->autoshutdown_on;
+  }
   BrowseInterval = config->BrowseInterval;
   BrowseTimeout = config->BrowseTimeout;
   DNSSDRemovalDelay = config->DNSSDRemovalDelay;
@@ -13438,13 +13469,10 @@ apply_configuration (configuration_t *config,
   method = config->method;
   update_cups_queues_max_per_call = config->update_cups_queues_max_per_call;
   pause_between_cups_queue_updates = config->pause_between_cups_queue_updates;
-  autoshutdown = config->autoshutdown;
-  autoshutdown_avahi = config->autoshutdown_avahi;
-  autoshutdown_timeout = config->autoshutdown_timeout;
-  autoshutdown_on = config->autoshutdown_on;
   DebugLogFileSize = config->DebugLogFileSize;
 
   pthread_rwlock_unlock (&lock);
+  pthread_rwlock_unlock (&resolvelock);
 
   // Free superseded active collections outside the lock after ownership swaps.
   if (old_browseallow)
@@ -13512,35 +13540,38 @@ apply_configuration (configuration_t *config,
   free (old_default_options);
 
   // Reconcile logging and runtime timers with the newly applied configuration.
-  debug_stderr = config->debug_stderr;
-  if (is_reload)
+  debug_stderr = (debug_stderr_cli || config->debug_stderr) ? 1 : 0;
   {
-    if (config->debug_logfile && !debug_logfile)
+    int desired_logfile = (debug_logfile_cli || config->debug_logfile) ? 1 : 0;
+    if (is_reload)
     {
-      debug_logfile = 1;
-      start_debug_logging ();
-    }
-    else if (!config->debug_logfile && debug_logfile)
-    {
-      debug_logfile = 0;
-      stop_debug_logging ();
-    }
-
-    if (BrowsePoll)
-    {
-      for (i = 0; i < NumBrowsePoll; i++)
+      if (desired_logfile && !debug_logfile)
       {
-	debug_printf ("Reloaded BrowsePoll %s every %ds\n",
-		      BrowsePoll[i]->server, BrowseInterval);
-	BrowsePoll[i]->timer_id = g_idle_add (browse_poll, BrowsePoll[i]);
+	debug_logfile = 1;
+	start_debug_logging ();
       }
-    }
+      else if (!desired_logfile && debug_logfile)
+      {
+	debug_logfile = 0;
+	stop_debug_logging ();
+      }
 
-    recheck_timer ();
-  }
-  else
-  {
-    debug_logfile = config->debug_logfile;
+      if (BrowsePoll)
+      {
+	for (i = 0; i < NumBrowsePoll; i++)
+	{
+	  debug_printf ("Reloaded BrowsePoll %s every %ds\n",
+			BrowsePoll[i]->server, BrowseInterval);
+	  BrowsePoll[i]->timer_id = g_idle_add (browse_poll, BrowsePoll[i]);
+	}
+      }
+
+      recheck_timer ();
+    }
+    else
+    {
+      debug_logfile = desired_logfile;
+    }
   }
 }
 
@@ -13704,6 +13735,7 @@ main(int argc, char*argv[])
       {
 	// Turn on debug output mode if requested
 	debug_stderr = 1;
+	debug_stderr_cli = 1;
 	debug_printf("Reading command line option %s, turning on debug mode (Log on standard error).\n",
 		     argv[i]);
       }
@@ -13711,6 +13743,7 @@ main(int argc, char*argv[])
 	       !strcasecmp(argv[i], "-l"))
       {
 	// Turn on debug log file mode if requested
+	debug_logfile_cli = 1;
 	if (debug_logfile == 0)
 	{
 	  debug_logfile = 1;
