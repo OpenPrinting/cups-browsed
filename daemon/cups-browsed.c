@@ -1048,6 +1048,7 @@ get_number_of_jobs(http_t       *http,      // I - Connection to server
                                             //     CUPS_WHICHJOBS_COMPLETED
 {
   int     n;                              // Number of jobs
+  int     malformed;                      // Saw job group without valid job-id
   ipp_t   *request,                       // IPP Request
           *response;                      // IPP Response
   ipp_attribute_t *attr;                  // Current attribute
@@ -1091,9 +1092,17 @@ get_number_of_jobs(http_t       *http,      // I - Connection to server
 		NULL, attrs);
 
   // Do the request and get back a response...
-  n = 0;
+  n = -1;
+  malformed = 0;
   if ((response = cupsDoRequest(http, request, "/")) != NULL)
   {
+    if (ippGetStatusCode(response) > IPP_STATUS_OK_EVENTS_COMPLETE)
+    {
+      ippDelete(response);
+      return (-1);
+    }
+
+    n = 0;
     for (attr = ippFirstAttribute(response); attr;
 	 attr = ippNextAttribute(response))
     {
@@ -1116,6 +1125,7 @@ get_number_of_jobs(http_t       *http,      // I - Connection to server
       // See if we have everything needed
       if (!id)
       {
+	malformed = 1;
 	if (!attr)
 	  break;
 	else
@@ -1131,7 +1141,7 @@ get_number_of_jobs(http_t       *http,      // I - Connection to server
     ippDelete(response);
   }
 
-  if (n == 0)
+  if (n == 0 && malformed)
     return (-1);
   else
     return (n);
