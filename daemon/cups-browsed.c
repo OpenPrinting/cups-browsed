@@ -89,6 +89,10 @@
 #define CUPS_BROWSED_MARK "cups-browsed"
 #define AUTO_OPTION "auto"
 
+// Line for PDF in the PPDs of our queues, by it we recognize such a PPD
+#define BACKEND_PDF_LINE \
+  "*cupsFilter2: \"application/pdf application/vnd.cups-pdf 1 -\""
+
 // Attribute to tell the implicitclass backend the destination queue for
 // the current job
 #define CUPS_BROWSED_DEST_PRINTER "cups-browsed-dest-printer"
@@ -634,6 +638,7 @@ static void recheck_timer_locked(void);
 
 
 static void recheck_timer (void);
+static char *released_queue_ppd(http_t *http, const char *name);
 static void browse_poll_create_subscription (browsepoll_t *context,
 					     http_t *http);
 static gboolean browse_poll_get_notifications (browsepoll_t *context,
@@ -6973,6 +6978,7 @@ on_printer_modified (CupsNotifier *object,
   ipp_t         *request;               // IPP Request
   int           re_create, is_cups_queue;
   char          *new_queue_name;
+  char          *ppdfile;
   cups_array_t  *to_be_renamed;
   char          local_queue_uri[1024];
   char          *resolved_uri = NULL;
@@ -7027,8 +7033,16 @@ on_printer_modified (CupsNotifier *object,
 	// Option to be removed
 	ippAddInteger(request, IPP_TAG_PRINTER, IPP_TAG_DELETEATTR,
 		      CUPS_BROWSED_MARK "-default", 0);
-	// Do it
-	ippDelete(cupsDoRequest(http, request, "/admin/"));
+	// Do it. The queue does not use the implicitclass backend any
+	// more, so its PPD has to tell CUPS again to run pdftopdf.
+	if ((ppdfile = released_queue_ppd(http, p->queue_name)) != NULL)
+	{
+	  ippDelete(cupsDoFileRequest(http, request, "/admin/", ppdfile));
+	  unlink(ppdfile);
+	  free(ppdfile);
+	}
+	else
+	  ippDelete(cupsDoRequest(http, request, "/admin/"));
 	httpClose(http);
 	if (cupsLastError() > IPP_STATUS_OK_EVENTS_COMPLETE)
 	  debug_printf("Unable to remove \"cups-browsed=true\" from CUPS queue!\n");
@@ -7885,7 +7899,7 @@ queue_filter_lines(const char *device_uri)
   return ("*cupsFilter2: \"image/jpeg image/jpeg 0 -\"\n"
 	  "*cupsFilter2: \"image/png image/png 0 -\"\n"
 	  "*cupsFilter2: \"image/tiff image/tiff 0 -\"\n"
-	  "*cupsFilter2: \"application/pdf application/vnd.cups-pdf 1 -\"\n"
+	  BACKEND_PDF_LINE "\n"
 	  "*cupsFilter2: \"application/vnd.cups-pdf application/vnd.cups-pdf 10 -\"\n");
 }
 
@@ -7967,6 +7981,58 @@ ppd_quoted_value_unclosed(const char *line)
     return (0);
   p ++;
   return (strchr(p, '"') == NULL);
+}
+
+
+//
+// Copy of the PPD of a queue which we let go of, with the "*cupsFilter2"
+// line of a queue without the implicitclass backend in place of our lines
+// for the backend (see queue_filter_lines()). Returns the name of a
+// temporary file, or NULL if the PPD does not have the lines for the
+// backend or could not be copied.
+//
+static char *
+released_queue_ppd(http_t *http,
+		   const char *name)
+{
+  char          *loadedppd, buf[1024], line[1024];
+  cups_file_t   *in, *out;
+  int           for_backend = 0, inserted = 0;
+
+  if ((loadedppd = loadPPD(http, name)) == NULL)
+    return (NULL);
+  in = cupsFileOpen(loadedppd, "r");
+  out = cupsTempFile2(buf, sizeof(buf));
+  while (in && out && cupsFileGets(in, line, sizeof(line)))
+  {
+    if (ppd_filter_directive_type(line) != 2)
+      cupsFilePrintf(out, "%s\n", line);
+    else
+    {
+      // If the PPD got replaced along with the URI, leave it alone
+      if (!strcmp(line, BACKEND_PDF_LINE))
+	for_backend = 1;
+      if (!inserted)
+	cupsFilePuts(out, queue_filter_lines(""));
+      inserted = 1;
+    }
+  }
+  if (in)
+    cupsFileClose(in);
+  // Close the copy before deleting the original: that makes room on a full
+  // disk, and the end of an incomplete copy could get written without error
+  if (!out || cupsFileClose(out) != 0 || !in)
+  {
+    debug_printf("Unable to copy the PPD file of queue %s!\n", name);
+    for_backend = 0;
+  }
+  unlink(loadedppd);
+  free(loadedppd);
+  if (for_backend)
+    return (strdup(buf));
+  if (out)
+    unlink(buf);
+  return (NULL);
 }
 
 
