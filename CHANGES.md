@@ -1,5 +1,177 @@
 # CHANGES - OpenPrinting cups-browsed v2.1.1 - 2025-01-08
 
+## CHANGES IN V2.2b1 (TBA)
+
+- New directive `BrowseOptionsUpdate` in `cups-browsed.conf`: It defines
+  where the default option settings of the local queues come from and
+  whether they get updated: `None` (as before, from the remote printer at
+  discovery, with locally saved settings taking precedence), `Static`
+  (from the remote printer, without saving local settings), or `Dynamic`
+  (also updated at every `BrowseInterval`), so that administrators can
+  propagate defaults to the clients (Pull request #50).
+
+- New directive `DNSSDRemovalDelay` in `cups-browsed.conf`: Wait for the
+  given time (default: 30 seconds) before removing the queue of a printer
+  which disappeared from DNS-SD. Many printers withdraw and re-announce
+  their services within seconds, so their queues got deleted and
+  re-created, with a new "Printer added" notification each time. 0 removes
+  the queue immediately, as before (Issue #58, Pull request #104).
+
+- Reload the configuration file on SIGHUP, without restarting
+  cups-browsed. If an error is found in the file, the current
+  configuration stays in use. The directives `BrowseProtocols`,
+  `BrowseLocalProtocols`, `BrowseRemoteProtocols`, `CacheDir`, `LogDir`,
+  `DomainSocket`, `AutoShutdown`, `AutoShutdownTimeout`, and
+  `AutoShutdownOn` still need a restart (Pull request #155).
+
+- `implicitclass`: Run the filters as the CUPS user and not as root, and
+  the `ipp` backend with the user cupsd would use for it. This needs
+  `cfFilterRunAsUser()` of libcupsfilters 2.3b1 or newer. With older
+  versions the backend gets installed with permissions 755, so that cupsd
+  runs it completely as the CUPS user (Pull requests #103, #120).
+
+- `implicitclass`: Run pdftopdf or imagetopdf in the backend and not
+  before it, as only there the destination printer and the format of the
+  job are known. Before, only one copy got printed on printers which take
+  both PDF and Apple Raster, and on clusters of PDF and raster printers
+  (Pull request #152).
+
+- Renew the D-Bus notification subscription on wall-clock time and
+  according to the lease duration which CUPS actually grants. After a
+  suspend or a clock change the subscription expired before its renewal,
+  and all jobs on queues of cups-browsed failed with "No destination host
+  name supplied by cups-browsed" for up to 12 hours (Issue #100, Pull
+  request #101).
+
+- Apply `HttpRemoteTimeout` also when polling the capabilities and the
+  number of jobs of remote printers. A printer which accepted the
+  connection but never answered blocked cups-browsed for around 3 minutes
+  (Issue #36, Pull request #112).
+
+- When being terminated by SIGTERM, only send IPP requests, to remove the
+  generated queues and cancel the subscriptions, if CUPS answers. After a
+  crash of cupsd the requests blocked the shutdown of cups-browsed, and
+  with it the restart of cupsd, for 90 seconds (Issue #84, Pull requests
+  #85, #153).
+
+- Do not hang any more after the device URI of a queue of cups-browsed was
+  changed by hand. After this, no job on any of its queues got printed and
+  no queues for new printers got created (Pull request #145).
+
+- Clusters: Send jobs to all printers of a cluster. Before, some of the
+  printers never got a job, and jobs which only these printers can do
+  waited forever (Pull request #146).
+
+- Clusters: Compare the finishings, print quality, media type, and color
+  mode of a job by the choice names which libppd uses in the PPD files.
+  Before, jobs with such settings could be considered as not supported by
+  any printer of the cluster and so did not get a destination. Accept the
+  plain `staple`, `punch`, `bind`, and `edge-stitch` finishings of the
+  printers, too. Also, treat custom page size ranges correctly if no
+  printer of the cluster reports fixed sizes, and only merge the job
+  presets of the printers which belong to the cluster (Pull requests #108,
+  #127, #131, #139, #140, #160).
+
+- `implicitclass`: Cancel the job when it got canceled at the printer,
+  instead of letting CUPS retry and print it again (needs libcupsfilters
+  2.3b1 or newer), stop waiting for the destination from cups-browsed when
+  the job is canceled, and stop on incomplete destinations instead of
+  crashing (Issue #75, Pull requests #81, #105, #126).
+
+- Use the URI of the printer directly instead of the `implicitclass`
+  backend if there are no D-Bus notifications from CUPS, as then the
+  backend never gets a destination for the job (Pull request #109).
+
+- SECURITY: `BrowseAllow`, `BrowseDeny`: Check the address family, so that
+  rules with IPv4 addresses do not match IPv6 addresses and vice versa
+  (Pull request #119).
+
+  (GHSA-25pj-j8rw-2hc5)
+
+- SECURITY: Replace control characters in the `printer-info` of remote
+  printers by spaces, to prevent the injection of lines into
+  `/etc/printcap` (Pull request #118).
+
+  (GHSA-8j3f-mchp-946x)
+
+- SECURITY: Use a buffer which is large enough also for IPv6 addresses
+  when resolving DNS-SD services, to prevent a stack buffer overflow (Pull
+  request #117).
+
+  (GHSA-8792-hxcc-r79v)
+
+- Prevent buffer overflows with long option names in the UIConstraints of
+  clusters (OCU-01-007), large enum and integer values (OCU-01-011), long
+  queue names (OCU-01-015), which are now limited to 127 characters as in
+  CUPS, and long default page size names of clusters (Issues #59, #63,
+  #72, Pull requests #60, #64, #73, #134).
+
+- Prevent crashes when remote printers send IPP attributes with wrong
+  value types (OCU-01-010, OCU-01-012), and skip missing values when
+  merging the attributes of the printers in a cluster and when selecting
+  the document format for a job (Issues #61, #65, Pull requests #62, #66,
+  #89, #90, #91, #92, #93, #94, #96, #121, #125).
+
+- PPD files of the generated queues: Also remove `*cupsPreFilter` and
+  `*FoomaticRIP...` lines, and recognize filter lines with spaces before
+  the colon, so that no filter definitions of the original PPD file are
+  left (Pull request #106).
+
+- Prevent crashes when a discovered printer has no address, no slash in
+  its resource path, or incomplete cached data, and when the backup of the
+  debug log file cannot be created (Pull requests #97, #98, #111, #142).
+
+- Protect the list of remote printers by locks also when handling
+  notifications from CUPS, printers disappearing from DNS-SD, and the
+  update timer, and when starting to create a queue, do not hold the lock
+  while waiting for answers of the printers when selecting the destination
+  for a job, do not free printer data on shutdown which is still in use,
+  and do not lose the position in the list when removing an entry (Pull
+  requests #129, #130, #132, #133, #141, #144, #147, #151, #154).
+
+- Generate a PPD file also for printers which do not report make and
+  model, and extract make and model from the "ty", "product", and
+  "usb_MFG"/"usb_MDL" fields of the DNS-SD record.
+
+- Queue handling: Do not treat our own queues as temporary CUPS queues
+  after a restart, release a queue when the user has changed its device
+  URI also if the PPD file changed, too, do not fall back to "name@host"
+  queue names for IPP printers when naming queues by the DNS-SD service
+  name, name queues exactly as CUPS does, so that also printers whose
+  names have no Latin letters or digits get a queue and printers whose
+  names start with a special character are not listed twice, do not take
+  an empty job list of a printer as a failed request, and use the correct
+  resource path when reading the attributes of a job (Pull requests #78,
+  #79, #110, #136, #157, #159).
+
+- `cups-browsed.conf`: Fixed `BrowseAllow` with "/0" netmask, `Cluster`
+  lines without member list, and freeing of memory still in use on invalid
+  `BrowseFilter` and `Cluster` lines, reject `BrowseInterval 0`, which
+  caused a busy loop, recognize lowercase IPv6 link-local addresses, and
+  apply the options given with `-o` on the command line also if there is
+  no configuration file (Pull requests #79, #80, #143).
+
+- BrowsePoll: Reset the sequence number of the notifications when the
+  subscription gets created anew (Pull request #83).
+
+- Fixed memory and socket leaks, free IPP messages with the correct
+  function, and check memory allocations (Pull requests #54, #67, #87,
+  #88, #102, #132, #137, #149).
+
+- CI: Added a workflow to build and test on several architectures with
+  CUPS 2.4 and 2.5, and static analysis with cppcheck and CodeQL, use
+  least-privilege permissions for the workflows, take the required PDFio
+  version from libcupsfilters, and check the syntax of the CUPS
+  configuration files in `run-tests.sh` before starting cupsd (Pull
+  requests #68, #69, #86, #99, #107).
+
+- Build system: Find CUPS via pkg-config, with `cups-config` as fallback,
+  and fixed the build with CUPS 2.5 (Issue #30, Pull requests #68, #95).
+
+- Documentation: Described the static analysis in `README.md` (Pull
+  request #70).
+
+
 ## CHANGES IN V2.1.1 (8th January 2025)
 
 - Do not use global HTTP connection to local CUPS
