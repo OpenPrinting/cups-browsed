@@ -4229,6 +4229,12 @@ local_printer_is_taken (const char *name)
     return FALSE;
   lower = g_ascii_strdown(name, -1);
   pthread_mutex_lock(&local_printers_lock);
+  if (!local_printers)
+  {
+    pthread_mutex_unlock(&local_printers_lock);
+    free(lower);
+    return FALSE;
+  }
   lp = g_hash_table_lookup(local_printers, lower);
   taken = (lp && !lp->cups_browsed_controlled);
   pthread_mutex_unlock(&local_printers_lock);
@@ -4246,6 +4252,12 @@ local_printer_exists (const char *name)
     return FALSE;
   lower = g_ascii_strdown(name, -1);
   pthread_mutex_lock(&local_printers_lock);
+  if (!local_printers)
+  {
+    pthread_mutex_unlock(&local_printers_lock);
+    free(lower);
+    return FALSE;
+  }
   exists = (g_hash_table_lookup(local_printers, lower) != NULL);
   pthread_mutex_unlock(&local_printers_lock);
   free(lower);
@@ -4257,13 +4269,16 @@ local_printer_find_same_device (remote_printer_t *p)
 {
   gboolean found;
   pthread_mutex_lock(&local_printers_lock);
+  if (!local_printers)
+  {
+    pthread_mutex_unlock(&local_printers_lock);
+    return FALSE;
+  }
   found = (g_hash_table_find(local_printers,
                              local_printer_is_same_device, p) != NULL);
   pthread_mutex_unlock(&local_printers_lock);
   return found;
 }
-
-
 
 static gboolean
 local_printer_has_uuid (gpointer key,
@@ -4276,6 +4291,24 @@ local_printer_has_uuid (gpointer key,
   debug_printf("local_printer_has_uuid() in THREAD %ld\n", pthread_self());
   return (printer != NULL && printer->uuid != NULL && uuid != NULL &&
 	  g_str_equal(printer->uuid, uuid));
+}
+
+static gboolean
+local_printer_find_by_uuid (const char *uuid)
+{
+  gboolean found;
+  if (!uuid)
+    return FALSE;
+  pthread_mutex_lock(&local_printers_lock);
+  if (!local_printers)
+  {
+    pthread_mutex_unlock(&local_printers_lock);
+    return FALSE;
+  }
+  found = (g_hash_table_find(local_printers,
+                             local_printer_has_uuid, (gpointer)uuid) != NULL);
+  pthread_mutex_unlock(&local_printers_lock);
+  return found;
 }
 
 
@@ -4390,7 +4423,14 @@ get_printer_uuid(http_t *http_printer,
 static void
 get_local_printers (void)
 {
+  pthread_rwlock_wrlock(&lock);
   pthread_mutex_lock(&local_printers_lock);
+  if (!local_printers)
+  {
+    pthread_mutex_unlock(&local_printers_lock);
+    pthread_rwlock_unlock(&lock);
+    return;
+  }
 
   dest_list_t dest_list = {0, NULL};
   http_t *http = NULL;
@@ -4495,6 +4535,7 @@ get_local_printers (void)
     httpClose(http);
 
   pthread_mutex_unlock(&local_printers_lock);
+  pthread_rwlock_unlock(&lock);
 }
 
 
@@ -4505,7 +4546,7 @@ update_local_printers (void)
   http_t *http;
 
   pthread_mutex_lock(&local_printers_lock);
-  if (inhibit_local_printers_update)
+  if (!local_printers || inhibit_local_printers_update)
   {
     pthread_mutex_unlock(&local_printers_lock);
     return;
@@ -4534,12 +4575,12 @@ update_local_printers (void)
   else
     get_printers = TRUE;
 
-  if (get_printers)
-    get_local_printers();
-
   if (http)
     httpClose(http);
   pthread_mutex_unlock(&local_printers_lock);
+
+  if (get_printers)
+    get_local_printers();
 }
 
 
@@ -5752,8 +5793,7 @@ get_local_queue_name(const char *service_name,
 		     const char *exclude)
 {
   char *queue_name = NULL, *backup_queue_name = NULL,
-    *local_queue_name = NULL, *local_queue_name_lower = NULL;
-  local_printer_t *local_printer = NULL;
+    *local_queue_name = NULL;
   cluster_t *cluster = NULL;
   char *member = NULL, *str = NULL;
 
@@ -6760,8 +6800,6 @@ on_printer_deleted (CupsNotifier *object,
 {
   remote_printer_t *p;
   char *r;
-  char *local_queue_name_lower = NULL;
-  local_printer_t *local_printer = NULL;
 
   debug_printf("on_printer_deleted() in THREAD %ld\n", pthread_self());
 
@@ -6783,9 +6821,6 @@ on_printer_deleted (CupsNotifier *object,
     // Get available CUPS queues to check whether the queue did not
     // already get re-created
     update_local_printers ();
-    // Look up print queue in the list
-    local_queue_name_lower = g_ascii_strdown(printer, -1);
-    free(local_queue_name_lower);
     // If the queue is there again, do not re-create it
     if (local_printer_exists(printer))
     {
@@ -10482,8 +10517,7 @@ examine_discovered_printer_record(const char *host,
     key_rec.service_name = (char *)service_name;
     key_rec.type = (char *)type;
     key_rec.domain = (char *)domain;
-    if (g_hash_table_find (local_printers,
-			   local_printer_is_same_device, &key_rec))
+    if (local_printer_find_same_device(&key_rec))
     {
       // Found a local queue with the same URI as our discovered printer
       // would get, so ignore this remote printer
@@ -10939,9 +10973,7 @@ resolve_callback(void* arg)
     uuid_value = NULL;
     if (txt && (uuid_entry = avahi_string_list_find(txt, "UUID")))
       avahi_string_list_get_pair(uuid_entry, &uuid_key, &uuid_value, NULL);
-    if (uuid_value && g_hash_table_find (local_printers,
-					 local_printer_has_uuid,
-					 uuid_value))
+    if (local_printer_find_by_uuid(uuid_value))
     {
       debug_printf("Avahi Resolver: Service '%s' of type '%s' in domain '%s' with host name '%s' and port %d on interface '%s' (%s) with UUID %s is from local CUPS, ignored (Avahi lookup result or host name of local machine).\n",
 		   name, type, domain, host_name, port, ifname,
@@ -14507,7 +14539,6 @@ fail:
   g_hash_table_destroy (local_printers);
   local_printers = NULL;
   pthread_mutex_unlock(&local_printers_lock);
-  pthread_mutex_destroy(&local_printers_lock);
   g_hash_table_destroy (cups_supported_remote_printers);
 
   // Close log file if we have one
