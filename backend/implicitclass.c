@@ -53,6 +53,10 @@ static int		job_canceled = 0; // Set to 1 on SIGTERM
 // Local functions...
 //
 
+static int		filter_with_ppd(int inputfd, int outputfd,
+					int inputseekable,
+					cf_filter_data_t *data,
+					void *parameters);
 static void		sigterm_handler(int sig);
 #ifdef HAVE_CFFILTERRUNASUSER
 static int		backend_runs_as_root(const char *backend);
@@ -73,6 +77,7 @@ main(int  argc,				// I - Number of command-line args
        printer_uri[1024], document_format[256], resolution[16];
   int port, status;
   const char *ptr1 = NULL;
+  const char *input_format, *submitted_format;
   char *ptr2, *ptr3, *ptr4;
   const char *job_id;
   int i;
@@ -243,16 +248,21 @@ main(int  argc,				// I - Number of command-line args
       cf_filter_data_t filter_data;
       cf_filter_universal_parameter_t universal_parameters;
       cf_filter_external_t ipp_backend_params;
-      cf_filter_filter_in_chain_t universal_in_chain,
+      cf_filter_filter_in_chain_t pdf_in_chain,
+	                          universal_in_chain,
 	                          ipp_in_chain;
 #ifdef HAVE_CFFILTERRUNASUSER
-      cf_filter_run_as_user_t universal_as_user,
+      cf_filter_run_as_user_t pdf_as_user,
+				universal_as_user,
 				ipp_as_user;
       uid_t user = 0;
       gid_t group = 0;
 #endif // HAVE_CFFILTERRUNASUSER
       cups_array_t *filter_chain;
       int retval;
+      cf_filter_function_t first_filter = NULL;
+      ppd_file_t *ppd;
+      ppd_attr_t *ppd_attr;
 
       fprintf(stderr,
 	      "DEBUG: Received destination host name from cups-browsed: printer-uri %s\n",
@@ -319,6 +329,45 @@ main(int  argc,				// I - Number of command-line args
       num_options = cupsRemoveOption("cups-browsed",
 				     num_options, &options);
 
+      // On the queues of cups-browsed CUPS passes PDF, JPEG, PNG, and TIFF
+      // on as they are (see queue_filter_lines() in cups-browsed.c), and
+      // pdftopdf or imagetopdf runs here as the first filter (see
+      // filter_with_ppd()), where the destination printer is known.
+      //
+      // PDF which still has to be laid out arrives with the same final
+      // type, "application/vnd.cups-pdf", as PDF which a filter of CUPS has
+      // laid out already, and the type under which the job was submitted
+      // tells them apart. Laid out already is the input when the queue has
+      // the PPD of an older cups-browsed, and when the job was submitted as
+      // "application/vnd.cups-pdf" or as an image of another type (CUPS has
+      // run imagetopdf for those).
+      ppd = ppdOpenFile(getenv("PPD"));
+      for (ppd_attr = ppdFindAttr(ppd, "cupsFilter2", NULL); ppd_attr;
+	   ppd_attr = ppdFindNextAttr(ppd, "cupsFilter2", NULL))
+	if (!strncmp(ppd_attr->value, "application/pdf ", 16))
+	  break;
+      input_format = getenv("FINAL_CONTENT_TYPE");
+      submitted_format = getenv("CONTENT_TYPE");
+      if (ppd_attr == NULL || input_format == NULL)
+	input_format = "application/vnd.cups-pdf";
+      else if (!strcasecmp(input_format, "application/vnd.cups-pdf") &&
+	       (submitted_format == NULL ||
+		(strcasecmp(submitted_format, "application/vnd.cups-pdf") &&
+		 (strncasecmp(submitted_format, "image/", 6) ||
+		  !strcasecmp(submitted_format, "image/urf") ||
+		  !strcasecmp(submitted_format, "image/pwg-raster")))))
+	input_format = "application/pdf";
+      ppdClose(ppd);
+      fprintf(stderr, "DEBUG: Input format of the job: %s\n",
+	      input_format);
+
+      if (!strcasecmp(input_format, "application/pdf"))
+	first_filter = ppdFilterPDFToPDF;
+      else if (!strcasecmp(input_format, "image/jpeg") ||
+	       !strcasecmp(input_format, "image/png") ||
+	       !strcasecmp(input_format, "image/tiff"))
+	first_filter = ppdFilterImageToPDF;
+
       // Set up filter data record to be used by the filter functions to
       // process the job
       filter_data.printer = printer_uri;
@@ -383,6 +432,14 @@ main(int  argc,				// I - Number of command-line args
       ipp_backend_params.envp = NULL;
       cfFilterAddEnvVar("DEVICE_URI", printer_uri, &ipp_backend_params.envp);
 
+      // Filter chain entry for pdftopdf or imagetopdf (see
+      // filter_with_ppd()), only used for input which CUPS passed on as
+      // it is
+      pdf_in_chain.function = filter_with_ppd;
+      pdf_in_chain.parameters = &first_filter;
+      pdf_in_chain.name =
+	(first_filter == ppdFilterImageToPDF ? "imagetopdf" : "pdftopdf");
+
       // Filter chain entry for the ppdFilterUniversal() filter function call
       universal_in_chain.function = ppdFilterUniversal;
       universal_in_chain.parameters = &universal_parameters;
@@ -396,6 +453,14 @@ main(int  argc,				// I - Number of command-line args
 #ifdef HAVE_CFFILTERRUNASUSER
       // Run the filters and the backend as cupsd would: filters as the
       // CUPS user, the backend as root only if its permissions say so
+      pdf_as_user.function = pdf_in_chain.function;
+      pdf_as_user.parameters = pdf_in_chain.parameters;
+      pdf_as_user.root = 0;
+      pdf_as_user.user = user;
+      pdf_as_user.group = group;
+      pdf_in_chain.function = cfFilterRunAsUser;
+      pdf_in_chain.parameters = &pdf_as_user;
+
       universal_as_user.function = universal_in_chain.function;
       universal_as_user.parameters = universal_in_chain.parameters;
       universal_as_user.root = 0;
@@ -414,6 +479,8 @@ main(int  argc,				// I - Number of command-line args
 #endif // HAVE_CFFILTERRUNASUSER
 
       filter_chain = cupsArrayNew(NULL, NULL);
+      if (first_filter)
+	cupsArrayAdd(filter_chain, &pdf_in_chain);
       cupsArrayAdd(filter_chain, &universal_in_chain);
       cupsArrayAdd(filter_chain, &ipp_in_chain);
 
@@ -475,6 +542,108 @@ main(int  argc,				// I - Number of command-line args
   //
 
   return (CUPS_BACKEND_OK);
+}
+
+
+//
+// 'filter_with_ppd()' - Filter function which runs pdftopdf or imagetopdf
+//                       with the PPD file of the queue loaded, as
+//                       ppdFilterCUPSWrapper() does for a filter of CUPS.
+//
+
+static int				// O - Exit status of the filter
+filter_with_ppd(int inputfd,		// I - File descriptor input stream
+		int outputfd,		// I - File descriptor output stream
+		int inputseekable,	// I - Is input stream seekable?
+		cf_filter_data_t *data,	// I - Job and printer data
+		void *parameters)	// I - Filter function to run
+{
+  cf_filter_function_t filter = *((cf_filter_function_t *)parameters);
+  int loaded = (cfFilterDataGetExt(data, PPD_FILTER_DATA_EXT) != NULL);
+					// PPD loaded by main() already?
+  ipp_t *dest_attrs;			// Attributes of the destination
+  ipp_attribute_t *attr;
+  const char *val;
+  int i;
+  static const char * const ready[] = { "media-ready", "media-col-ready" };
+
+
+  // What we change in the filter data here only this filter sees, as
+  // cfFilterChain() runs each filter function in a process of its own.
+
+  // This filter logs the pages for the page counters of the job. Left
+  // to itself libppd searches the PPD for the format of the destination
+  // printer and turns the logging off when it is not there. If main()
+  // has loaded the PPD, libppd has put its own choice into the option by
+  // then, so the logging is turned on whatever the option says.
+  val = cupsGetOption("pdf-filter-page-logging", data->num_options,
+		      data->options);
+  if (loaded || !val || !strcasecmp(val, "auto"))
+    data->num_options = cupsAddOption("pdf-filter-page-logging", "On",
+				      data->num_options, &(data->options));
+
+  // Load the PPD as the filters of CUPS do it (ppdFilterCUPSWrapper()):
+  // libppd makes printer attributes and options for the filter from the
+  // PPD and the options of the job, so the filter works with the
+  // defaults which the user set on the queue. If the destination
+  // printer could not be polled, main() has loaded the PPD already.
+  // Without a PPD which can be loaded the filter works from the
+  // attributes of the destination printer.
+  if (!loaded)
+  {
+    dest_attrs = data->printer_attrs;
+    data->printer_attrs = NULL;
+    if (ppdFilterLoadPPDFile(data, getenv("PPD")) < 0)
+      data->printer_attrs = dest_attrs;
+    else
+    {
+      // Which paper is loaded only the destination printer knows
+      for (i = 0; i < (int)(sizeof(ready) / sizeof(ready[0])); i ++)
+	if ((attr = ippFindAttribute(dest_attrs, ready[i],
+				     IPP_TAG_ZERO)) != NULL)
+	{
+	  ippDeleteAttribute(data->printer_attrs,
+			     ippFindAttribute(data->printer_attrs, ready[i],
+					      IPP_TAG_ZERO));
+	  ippCopyAttribute(data->printer_attrs, attr, 0);
+	}
+    }
+  }
+
+  // By the PPD of the whole queue libppd also told the filter whether
+  // the printer makes the copies. The IPP backend of CUPS passes the
+  // copies on to a printer which reports "media-col-supported" only
+  // along with PDF and (CUPS 2.4.17 and newer) PCLm, so for any other
+  // format of the destination printer the filter has to make them.
+  // Without these options it decides by the format.
+  //
+  // PostScript made with the PPD which main() has loaded is the
+  // exception: pstops of libppd then runs at the end of the chain and
+  // makes the copies. pdftopdf tells it in the PDF which part of that
+  // it has done already. imagetopdf does not, so it has to leave the
+  // copies and their collation to pstops.
+  if (loaded && data->final_content_type &&
+      strcasestr(data->final_content_type, "postscript"))
+  {
+    if (filter == ppdFilterImageToPDF)
+    {
+      data->num_options = cupsAddOption("hardware-copies", "true",
+					data->num_options, &(data->options));
+      data->num_options = cupsAddOption("hardware-collate", "true",
+					data->num_options, &(data->options));
+    }
+  }
+  else if (!data->final_content_type ||
+	   (!strcasestr(data->final_content_type, "pdf") &&
+	    strcasecmp(data->final_content_type, "application/PCLm")))
+  {
+    data->num_options = cupsRemoveOption("hardware-copies",
+					 data->num_options, &(data->options));
+    data->num_options = cupsRemoveOption("hardware-collate",
+					 data->num_options, &(data->options));
+  }
+
+  return (filter(inputfd, outputfd, inputseekable, data, NULL));
 }
 
 

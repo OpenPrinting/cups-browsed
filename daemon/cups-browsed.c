@@ -7774,6 +7774,40 @@ remove_printer_entry(remote_printer_t *p)
 
 
 //
+// "*cupsFilter2" lines for the PPD of a queue.
+//
+// With the implicitclass backend CUPS passes PDF, JPEG, PNG, and TIFF on
+// as they are and the backend runs pdftopdf or imagetopdf itself, as only
+// it knows the destination printer of the job (a cluster can have PDF
+// and raster printers). The backend recognizes these queues by the PDF
+// line. That line calls its output "application/vnd.cups-pdf" although
+// the PDF is passed on as it is: with "application/pdf" on both sides
+// the universal filter of cups-filters takes PDF for the format of the
+// printer and, for "print-as-image", runs pdftopdf itself before the
+// backend does. The last line is for input which the filters of CUPS
+// only turn into "application/vnd.cups-pdf". The costs are for the
+// universal filter, where the filters of CUPS cost nothing: with 1 on
+// the PDF line an image is not turned into PDF first, with 10 on the
+// last line PDF is not run through pdftopdf by CUPS.
+//
+// Without the backend (no notifications from CUPS, the queue points
+// directly to the printer) CUPS has to run pdftopdf itself.
+//
+static const char *
+queue_filter_lines(const char *device_uri)
+{
+  if (strncmp(device_uri, "implicitclass:", 14))
+    return ("*cupsFilter2: \"application/vnd.cups-pdf application/pdf 0 -\"\n");
+
+  return ("*cupsFilter2: \"image/jpeg image/jpeg 0 -\"\n"
+	  "*cupsFilter2: \"image/png image/png 0 -\"\n"
+	  "*cupsFilter2: \"image/tiff image/tiff 0 -\"\n"
+	  "*cupsFilter2: \"application/pdf application/vnd.cups-pdf 1 -\"\n"
+	  "*cupsFilter2: \"application/vnd.cups-pdf application/vnd.cups-pdf 10 -\"\n");
+}
+
+
+//
 // Match a PPD directive keyword at the start of `line` (ignoring optional
 // horizontal whitespace before ':').  Returns 2 for *cupsFilter/*cupsFilter2,
 // 1 for *cupsPreFilter/*cupsPreFilter2 or *FoomaticRIP*, and 0 otherwise.
@@ -8378,7 +8412,7 @@ create_queue(void* arg)
       // automatically used on the client any more, so we have to
       // explicitly load the PPD from one of the servers, apply it
       // to our local queue, and replace its "*cupsFilter(2): ..."
-      // lines by one line making the print data get passed through
+      // lines by our own, making the print data get passed through
       // to the server without filtering on the client (where not
       // necessarily the right filters/drivers are installed) so
       // that it gets filtered on the server. In addition, we prefix
@@ -8609,13 +8643,11 @@ create_queue(void* arg)
       if (filter_type > 0)
       {
 	// "*cupsFilter(2): ..." / "*cupsPreFilter(2): ..." / "*FoomaticRIP*: ..."
-	// Remove it and, for "*cupsFilter(2):", replace the first one by a
-	// line which makes the data get converted to PDF before being passed
-	// on to the backend.
+	// Remove it and, for "*cupsFilter(2):", replace the first one by
+	// our own lines (see queue_filter_lines()).
 	if (filter_type == 2 && new_cupsfilter_line_inserted == 0)
 	{
-	  cupsFilePrintf(out,
-			 "*cupsFilter2: \"application/vnd.cups-pdf application/pdf 0 -\"\n");
+	  cupsFilePuts(out, queue_filter_lines(device_uri));
 	  new_cupsfilter_line_inserted = 1;
 	}
 	// If the directive opens a multi-line quoted value, consume lines
@@ -8736,7 +8768,7 @@ create_queue(void* arg)
       }
     }
     if (new_cupsfilter_line_inserted == 0)
-      cupsFilePrintf(out, "*cupsFilter2: \"application/vnd.cups-pdf application/pdf 0 -\"\n");
+      cupsFilePuts(out, queue_filter_lines(device_uri));
 
     cupsFileClose(in);
     cupsFileClose(out);

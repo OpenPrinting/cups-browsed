@@ -911,6 +911,56 @@ if ! grep -q '^UNIRAST' $IPPEVEBASE/spool/1/1-${testfile_}.urf; then
 fi
 
 #
+# Send the job again with 2 copies. The printer takes PDF and Apple Raster,
+# Apple Raster is used, so the copies must be in the job file: it has to
+# be about twice as large as the one of the first job.
+#
+
+echo "\$ lp -d ${queue_prefix}_ippeve_1 -n 2 $sys_datadir/data/$testfile"
+$runcups lp -d ${queue_prefix}_ippeve_1 -n 2 $sys_datadir/data/$testfile
+echo ""
+
+tries=1
+timeout=301
+while test $tries -lt $timeout; do
+    lpstato=`$runcups lpstat -o 2>/dev/null`
+    if ! `echo $lpstato | grep -q "${queue_prefix}_ippeve_1-"`; then
+	break
+    fi
+
+    echo "Waiting for print job with 2 copies to complete ($tries sec)..."
+    sleep 1
+
+    tries=`expr $tries + 1`
+done
+
+echo ""
+echo "\$ ls -l $IPPEVEBASE/spool/1"
+ls -l $IPPEVEBASE/spool/1
+echo ""
+
+if test $tries -ge $timeout; then
+    echo "FAIL: Test print job with 2 copies did not complete!"
+    clean_up 1
+    exit 1
+fi
+
+if ! ls -l $IPPEVEBASE/spool/1/2-${testfile_}.urf > /dev/null 2>&1; then
+    echo "FAIL: Test printer did not receive job file with 2 copies (2-${testfile_}.urf)!"
+    clean_up 1
+    exit 1
+fi
+
+size1=`wc -c < $IPPEVEBASE/spool/1/1-${testfile_}.urf`
+size2=`wc -c < $IPPEVEBASE/spool/1/2-${testfile_}.urf`
+if test `expr $size2 \* 2` -lt `expr $size1 \* 3` ||
+   test `expr $size2 \* 2` -gt `expr $size1 \* 5`; then
+    echo "FAIL: Job file with 2 copies (2-${testfile_}.urf, $size2 bytes) is not about twice as large as the one with 1 copy ($size1 bytes), wrong number of copies!"
+    clean_up 1
+    exit 1
+fi
+
+#
 # Kill first test printer and see whether cups-browsed removes its CUPS
 # queue but keeps the queue of the other test printer
 #
